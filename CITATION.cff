@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "Sazerac"
+abstract: >-
+  Sazerac lets a user describe a Type Ia supernova cosmology analysis in
+  astrophysical terms and handles the statistics. The user works with three
+  objects (data, SN theory, cosmology) and selects components by their
+  astrophysical meaning. Sazerac compiles those declarations into a correct
+  hierarchical Bayesian model in PyMC: latent true values, mixtures and their
+  marginalization, selection, systematics and cosmology sampling.
+authors:
+  - family-names: Rose
+    given-names: Benjamin
+    orcid: "https://orcid.org/0000-0002-1873-8973"
+license: MIT
+repository-code: "https://github.com/benjaminrose/sazerac"
+version: 0.1.0
+date-released: 2026-12-20

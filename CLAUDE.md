@@ -10,7 +10,7 @@ The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 b
 
 ## Commands
 
-The environment is managed with uv (`uv.lock`, `.venv/`). Python >= 3.13.
+The environment is managed with uv (`uv.lock`, `.venv/`). Python >= 3.12.
 
 ```bash
 uv sync --extra dev                                   # install with dev deps (pytest, ruff, mypy)
@@ -56,3 +56,7 @@ Current limitations that matter when editing:
 ## Docs
 
 `docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra). `make docs` builds with `-W`, so any warning fails.
+
+## Packaging
+
+The version is single-sourced in `pyproject.toml`; `sazerac.__version__` reads it from installed metadata, so on a release also update `version` and `date-released` in `CITATION.cff`. Every PR adds a line under `## [Unreleased]` in `CHANGELOG.md` (Keep a Changelog). `src/sazerac/py.typed` marks the package as typed. Optional GPU sampling lives in the `jax` extra.
