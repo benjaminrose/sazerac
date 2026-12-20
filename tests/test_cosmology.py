@@ -83,7 +83,7 @@ def test_fixed_spec_round_trip():
     rebuilt = components.from_spec("cosmology", spec)
     assert isinstance(rebuilt, Fixed)
     z = np.array([0.1, 1.0, 2.0])
-    assert np.allclose(rebuilt.distmod(z).eval(), c.distmod(z).value)
+    assert np.allclose(rebuilt.distmod(z).eval(), Fixed(c).distmod(z).eval())
 
 
 def test_fixed_spec_round_trip_with_neutrinos():
@@ -110,3 +110,21 @@ def test_fixed_spec_rejects_unknown_parameter():
     spec["bogus"] = 1.0
     with pytest.raises(ValueError, match="bogus"):
         components.from_spec("cosmology", spec)
+
+
+def test_fixed_distmod_uses_reference_h0():
+    z = np.geomspace(0.01, 2.5, 20)
+    fixed = Fixed(astropy.cosmology.FlatLambdaCDM(H0=67.4, Om0=0.3))
+    sampled = FlatLambdaCDM().distmod(z, Om0=pt.constant(0.3)).eval()
+    assert np.max(np.abs(fixed.distmod(z).eval() - sampled)) < 1e-4
+
+
+def test_distmod_gradient_matches_finite_difference():
+    z = np.array([0.1, 0.7, 1.5])
+    Om0 = pt.scalar("Om0")
+    mu = FlatLambdaCDM().distmod(z, Om0=Om0).sum()
+    grad = pytensor.grad(mu, Om0).eval({Om0: 0.3})
+    f = pytensor.function([Om0], mu)
+    h = 1e-5
+    fd = (f(0.3 + h) - f(0.3 - h)) / (2 * h)
+    assert grad == pytest.approx(fd, rel=1e-5)

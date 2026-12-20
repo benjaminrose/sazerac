@@ -128,11 +128,9 @@ class Fixed(Cosmology):
         for key, value in self._cosmology.parameters.items():
             if isinstance(value, u.Quantity):
                 value = value.to(_UNITS[key]).value
-            if key == "m_nu":
-                value = None if value is None or not np.any(value) else value
-                if value is None:
-                    continue
-            out[key] = np.asarray(value).tolist() if value is not None else None
+            if key == "m_nu" and (value is None or not np.any(value)):
+                continue
+            out[key] = None if value is None else np.asarray(value).tolist()
         return out
 
     def E(self, z: Any, **params: TensorVariable) -> TensorVariable:
@@ -140,9 +138,11 @@ class Fixed(Cosmology):
         return pt.constant(np.asarray(self._cosmology.efunc(z_np)))
 
     def distmod(self, z: np.ndarray, **params: TensorVariable) -> TensorVariable:
-        """Return the AstroPy distance modulus as a graph constant."""
+        """Return the AstroPy distance modulus rescaled to H0_REF, as a constant."""
         z = _check_z(z)
-        return pt.constant(np.asarray(self._cosmology.distmod(z).value))
+        h0 = float(self._cosmology.H0.to(_UNITS["H0"]).value)
+        mu = self._cosmology.distmod(z).value + 5.0 * np.log10(h0 / self.H0_REF)
+        return pt.constant(np.asarray(mu))
 
     def astropy(self, **values: float) -> FLRW:
         return self._cosmology
