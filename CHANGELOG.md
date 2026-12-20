@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
 - `sazerac.SNData`: core form with observables, per-SN covariance (diagonal, pairwise or full) and validation; replaces the old column-name wrapper.
 - `sazerac.SNTheory` and `SNPopulation`: per-observable distributions and slopes with shared-by-default populations, `summary()`, and `sazerac.spec` (`model_to_spec`, `model_from_spec`, `SPEC_VERSION`); replaces the old list-based `SNTheory`.
 - `sazerac.Sazerac`, `sazerac.builder` and `sazerac.diagnostics`: single-population model with closed-form per-SN marginal likelihood (linear and one broken-linear standardization), nutpie sampling with pointwise log-likelihood and embedded spec, and convergence checks; replaces the old combiner. Requires `pytensor>=3.3.4` (older releases fail to compile with Apple clang 21).
-- `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 24 nodes per latent).
+- `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 32 nodes per latent).
 
 ### Changed
 

@@ -1,6 +1,6 @@
 """Tests for Gauss-Hermite quadrature marginalization of nonlinear standardizations.
 
-``builder.DEFAULT_NODES = 24``: the smallest n in {8, 12, 16, 24, 32} for which every
+``builder.DEFAULT_NODES = 32``: the smallest n in {8, 12, 16, 24, 32} for which every
 reference test below passes at atol 1e-6. Nodes sit on the joint Gaussian conditional
 of the quadrature latents given all of the SN's data (shifts linearized about each
 latent's prior-times-own-measurement mean). Max abs logp error per test (2026-12-20):
@@ -12,9 +12,11 @@ x1_err=0.02         2.5e-13  2.5e-13  2.5e-13  2.5e-13  2.5e-13
 x1_err=0.2          8.1e-10  2.5e-13  2.5e-13  2.5e-13  2.5e-13
 x1_err=2.0          1.3e-02  5.5e-04  1.9e-06  2.3e-07  1.0e-09
 two quadratic       1.7e-09  6.5e-13  2.5e-13  2.4e-13  2.4e-13
+two quadratic wide  2.6e-03  5.0e-04  1.4e-04  7.3e-06  5.8e-07
 broken + quadratic  2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
 ==================  =======  =======  =======  =======  =======
 
+"two quadratic wide" (x1 and c errors 10x the defaults) sets the count.
 Not tested (no failing tests): with x1 curvature 0.1 and x1_err=2.0 the integrand is
 bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
 2.9e-7 at n=48, 3.3e-9 at n=64.
@@ -24,6 +26,8 @@ import json
 from collections.abc import Callable, Mapping
 
 import numpy as np
+import pytensor
+import pytensor.tensor as pt
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from scipy import integrate
@@ -31,7 +35,7 @@ from synthetic import COV_X1_C, ERRORS, TRUTH, make_single_population
 from test_sazerac import obs_logp, to_point
 
 from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory
-from sazerac.builder import DEFAULT_NODES, build_model
+from sazerac.builder import DEFAULT_NODES, Latent, build_model, marginal_logp
 from sazerac.populations import Normal
 from sazerac.quadrature import gauss_hermite
 from sazerac.spec import model_from_spec, model_to_spec
@@ -61,16 +65,18 @@ def values(**extra: float) -> dict[str, float]:
     return out
 
 
-def dataset(n_sn: int, seed: int, x1_err: float = ERRORS["x1"]) -> SNData:
-    """Quadratic-x1 synthetic data with the given x1 error and one SN in the tails."""
+def dataset(
+    n_sn: int, seed: int, x1_err: float = ERRORS["x1"], c_err: float = ERRORS["c"]
+) -> SNData:
+    """Quadratic-x1 synthetic data with the given errors and one SN in the tails."""
     truth = {**TRUTH, "x1_curvature": X1_CURV}
     data = make_single_population(n_sn, seed, truth, x1_shift=Quadratic())
     table = data.table
     table["x1"][-1] = 3.5
     table["c"][-1] = 0.3
     rho = COV_X1_C / (ERRORS["x1"] * ERRORS["c"])
-    cov = np.diag([ERRORS["m_B"] ** 2, x1_err**2, ERRORS["c"] ** 2])
-    cov[1, 2] = cov[2, 1] = rho * x1_err * ERRORS["c"]
+    cov = np.diag([ERRORS["m_B"] ** 2, x1_err**2, c_err**2])
+    cov[1, 2] = cov[2, 1] = rho * x1_err * c_err
     return SNData(table, ["m_B", "x1", "c"], np.broadcast_to(cov, (n_sn, 3, 3)))
 
 
@@ -219,8 +225,10 @@ def quadratic_x1_case(x1_err: float, n: int) -> np.ndarray:
     return np.abs(got - quadratic_x1_reference(data))
 
 
-def two_quadratic_case(n: int) -> np.ndarray:
-    data = dataset(4, seed=12)
+def two_quadratic_case(n: int, wide: bool = False) -> np.ndarray:
+    # wide: x1 and c errors 10x the defaults, so neither latent is well measured.
+    scale = 10.0 if wide else 1.0
+    data = dataset(4, seed=12, x1_err=scale * ERRORS["x1"], c_err=scale * ERRORS["c"])
     vals = values(x1_curvature=X1_CURV, c_curvature=C_CURV)
     got = model_logp(data, theory(Quadratic(), Quadratic()), vals, n)
 
@@ -264,8 +272,9 @@ def test_quadratic_logp_matches_reference(x1_err):
     assert quadratic_x1_case(x1_err, DEFAULT_NODES).max() < 1e-6
 
 
-def test_two_quadrature_latents():
-    assert two_quadratic_case(DEFAULT_NODES).max() < 1e-6
+@pytest.mark.parametrize("wide", [False, True])
+def test_two_quadrature_latents(wide):
+    assert two_quadratic_case(DEFAULT_NODES, wide).max() < 1e-6
 
 
 def test_broken_inside_quadrature():
@@ -280,6 +289,41 @@ def test_quadrature_gradient_finite():
         point = to_point(model, vals)
         assert np.all(np.isfinite(obs_logp(model, vals)))
         assert np.all(np.isfinite(model.compile_dlogp()(point)))
+
+
+def test_marginal_logp_gradient_matches_finite_difference():
+    data = dataset(5, seed=18, x1_err=2.0)
+    theta = pt.dvector("theta")
+    quad = Quadratic()
+
+    def latent(i: int) -> Latent:
+        def shift(u: pt.TensorVariable) -> pt.TensorVariable:
+            return quad.magnitude_shift(u, slope=theta[i + 2], curvature=theta[i + 3])
+
+        return Latent(theta[i], theta[i + 1], None, shift)
+
+    offset = pt.as_tensor(distmod(data)) + theta[8]
+    logp = pt.sum(
+        marginal_logp(
+            pt.as_tensor(data.values),
+            data.covariance,
+            offset,
+            theta[9],
+            [latent(0), latent(4)],
+        )
+    )
+    fn = pytensor.function([theta], [logp, pytensor.grad(logp, theta)])
+    # x1 (mu, sigma, slope, curvature), c (mu, sigma, slope, curvature), M_B, sigma_int
+    theta0 = np.array([0.1, 1.1, -0.15, 0.08, 0.01, 0.12, 3.0, 2.0, -19.3, 0.12])
+    _, grad = fn(theta0)
+    h = 1e-5
+    fd = np.array(
+        [
+            (fn(theta0 + h * e)[0] - fn(theta0 - h * e)[0]) / (2 * h)
+            for e in np.eye(len(theta0))
+        ]
+    )
+    np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-5)
 
 
 def test_quadrature_zero_curvature_equals_linear():

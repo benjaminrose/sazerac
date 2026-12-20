@@ -34,7 +34,7 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-DEFAULT_NODES = 24
+DEFAULT_NODES = 32
 """Gauss-Hermite nodes per numerically integrated latent (set by the accuracy tests)."""
 
 
@@ -103,7 +103,7 @@ def _unit(d: int, k: int) -> np.ndarray:
 
 def _whiten(linv: TensorVariable, r: TensorVariable) -> TensorVariable:
     """Return ``L^-1 r`` for ``r`` of shape (n_sn, n_nodes, D), given (n_sn, D, D)."""
-    return pt.sum(linv[:, None, :, :] * r[:, :, None, :], axis=-1)
+    return r @ pt.swapaxes(linv, -1, -2)
 
 
 def _linear_marginal(
@@ -241,7 +241,7 @@ def _proposal(
         prior_mean.append(lat.mean * pt.ones_like(u0))
         prior_prec.append(pt.ones_like(u0) / lat.sigma**2)
     b = pt.stack(columns, axis=-1)  # (n_sn, D, Q)
-    w = pt.sum(linv[:, :, :, None] * b[:, None, :, :], axis=2)
+    w = linv @ b
     r = pt.sum(linv * (o - alpha)[:, None, :], axis=-1)
     p0 = pt.stack(prior_prec, axis=-1)
     precision = pt.sum(w[:, :, :, None] * w[:, :, None, :], axis=1)
@@ -271,7 +271,7 @@ def marginal_logp(
     ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
     A second broken-linear latent is accurate only to about 1e-3 in logp because of its
-    kink (measured 3.5e-4 at 24 nodes).
+    kink (measured 1.5e-4 at 32 nodes).
     """
     broken = [
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
@@ -288,7 +288,7 @@ def marginal_logp(
     x, logw = gauss_hermite(n_quadrature)
     grid = np.indices((n_quadrature,) * len(quad)).reshape(len(quad), -1)
     mean, factor, log_det = _proposal(o, cov, offset, sigma_int, latents, quad)
-    nodes = mean[:, :, None] + pt.sum(factor[:, :, :, None] * x[grid], axis=2)
+    nodes = mean[:, :, None] + factor @ pt.as_tensor(x[grid])
     log_proposal = (
         -0.5 * np.sum(x[grid] ** 2, axis=0)
         - log_det[:, None]
