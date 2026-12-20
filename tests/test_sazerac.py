@@ -2,7 +2,7 @@
 
 import pytest
 
-from sazerac import Sazerac, SNData, SNTheory, FlatLambdaCDM
+from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory
 
 
 def test_construction():

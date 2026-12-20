@@ -5,7 +5,6 @@
 
 import warnings
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pymc
 
@@ -21,7 +20,8 @@ __all__ = ["Sazerac"]
 class Sazerac:
     """ksjdfl
 
-    Does the docs show that Unity.model is the pymc model and can be sued with `pm.model_to_graphviz()`
+    Does the docs show that Unity.model is the pymc model and can be sued with
+    `pm.model_to_graphviz()`
     """
 
     def __init__(self, data, sntheory, cosmology, name="UNITY"):
@@ -52,7 +52,7 @@ class Sazerac:
     def __repr__(self):
         return f"Unity('{self.sntheory}', {self.cosmology})"
 
-    def __eq__(self):
+    def __eq__(self, other: object) -> bool:
         raise NotImplementedError
 
     def _update_model(self):
@@ -75,6 +75,7 @@ class Sazerac:
             self.sntheory.populations,
             self.sntheory.variables,
             self.sntheory.standardization,
+            strict=True,
         ):
             true_dist = self._add_population(
                 pop,
@@ -97,7 +98,9 @@ class Sazerac:
             # TODO: placeholder until data always carries magnitude errors.
             m_err = np.full(len(self.data), 0.1)
             warnings.warn(
-                f"Column '{self.sndata.m_err}' not found; using placeholder m_err = 0.1."
+                f"Column '{self.sndata.m_err}' not found; "
+                "using placeholder m_err = 0.1.",
+                stacklevel=2,
             )
 
         with self.model:
@@ -109,7 +112,7 @@ class Sazerac:
             )
 
             # Observed space parameters
-            target_obs = pymc.Normal(
+            pymc.Normal(
                 f"{self.sndata.m}",
                 mu=target_true,
                 sigma=m_err,
@@ -152,7 +155,7 @@ class Sazerac:
                     dims="observation",
                 )
 
-                obs = pymc.Normal(f"{var_name}", mu=true, sigma=data_err, observed=data)
+                pymc.Normal(f"{var_name}", mu=true, sigma=data_err, observed=data)
         elif type == "normal":
             with self.model:
                 pop_mean = pymc.Cauchy(f"μ_{var_name}", alpha=0, beta=0.3)
@@ -165,7 +168,7 @@ class Sazerac:
                     dims="observation",
                 )
 
-                obs = pymc.Normal(f"{var_name}", mu=true, sigma=data_err, observed=data)
+                pymc.Normal(f"{var_name}", mu=true, sigma=data_err, observed=data)
         else:
             raise RuntimeError(f"Population {type} is not yet implimented")
 
@@ -199,10 +202,10 @@ class Sazerac:
 
     def sample(
         self,
-        sample_kwrds={"draws": 50, "tune": 50, "chains": 1},
+        sample_kwrds: dict | None = None,
         prior_predit=True,
         posterior_predit=True,
-        idata_kwargs={"log_likelihood": True},
+        idata_kwargs: dict | None = None,
         **kwrds,
     ):
         """
@@ -210,6 +213,11 @@ class Sazerac:
         -------
         arvis.InferanceData
         """
+        if sample_kwrds is None:
+            sample_kwrds = {"draws": 50, "tune": 50, "chains": 1}
+        if idata_kwargs is None:
+            idata_kwargs = {"log_likelihood": True}
+
         with self.model:
             idata = pymc.sample(
                 **sample_kwrds,

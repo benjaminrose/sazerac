@@ -1,8 +1,6 @@
-```{include} ../README.md
----
-end-before: <!-- github-only -->
----
-```
+# Sazerac
+
+Bayesian Type Ia supernova cosmology built on PyMC and AstroPy. Sazerac is pre-alpha; see the [command-line reference] and the API reference.
 
 [license]: license
 [contributor guide]: contributing
@@ -19,5 +17,5 @@ reference
 contributing
 Code of Conduct <codeofconduct>
 License <license>
-Changelog <https://github.com/{{cookiecutter.github_user}}/{{cookiecutter.project_name}}/releases>
+Changelog <https://github.com/benjaminrose/sazerac/releases>
 ```

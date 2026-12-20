@@ -1,6 +1,6 @@
 """package name"""
 
-from .cosmology import *
-from .sazerac import *
-from .sndata import *
-from .sntheory import *
+from .cosmology import *  # noqa: F403
+from .sazerac import *  # noqa: F403
+from .sndata import *  # noqa: F403
+from .sntheory import *  # noqa: F403

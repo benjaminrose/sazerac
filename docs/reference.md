@@ -1,8 +1,29 @@
 # Reference
 
-## scope
+## sazerac.sazerac
 
 ```{eval-rst}
-.. automodule:: scope
+.. automodule:: sazerac.sazerac
+   :members:
+```
+
+## sazerac.sndata
+
+```{eval-rst}
+.. automodule:: sazerac.sndata
+   :members:
+```
+
+## sazerac.sntheory
+
+```{eval-rst}
+.. automodule:: sazerac.sntheory
+   :members:
+```
+
+## sazerac.cosmology
+
+```{eval-rst}
+.. automodule:: sazerac.cosmology
    :members:
 ```

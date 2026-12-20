@@ -13,17 +13,19 @@ Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmolog
 The environment is managed with uv (`uv.lock`, `.venv/`). Python >= 3.13.
 
 ```bash
-uv sync --extra dev                                   # install with test deps
+uv sync --extra dev                                   # install with dev deps (pytest, ruff, mypy)
 uv run pytest                                         # all tests (also: make test)
 uv run pytest tests/test_sndata.py::test_data_from_pandas   # single test
+uv run pytest -m "not slow"                           # skip sampling tests (marker: slow)
 uv run pytest --cov=src --cov-report term-missing     # coverage
 uv run pytest -n 4                                    # parallel (pytest-xdist)
-uv sync --extra docs && uv run sphinx-build -b html docs/ docs/_build
+uv run ruff format src tests && uv run ruff check src tests && uv run mypy
+make check                                            # format check, ruff, mypy, pytest, docs build
+make check PYTEST_ARGS='-m "not slow"'                # same, without slow tests
+make docs                                             # Sphinx build with warnings as errors
 ```
 
-Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root.
-
-No ruff or mypy configuration exists yet in `pyproject.toml`.
+Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root. Ruff (E, F, I, B, UP; line length 88), mypy (python 3.12 floor, `src`) and pytest are configured in `pyproject.toml`.
 
 ## Architecture
 
@@ -53,4 +55,4 @@ Current limitations that matter when editing:
 
 ## Docs
 
-`docs/` uses Sphinx + MyST + Furo. `docs/usage.md` and `docs/reference.md` are unfilled cookiecutter templates (they reference `{{cookiecutter...}}` and a `scope` module). `.readthedocs.yml` still targets Python 3.8.
+`docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra). `make docs` builds with `-W`, so any warning fails.

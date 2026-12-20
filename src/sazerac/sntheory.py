@@ -2,9 +2,8 @@
 * sn = SNTheory(variables, standardization, population)
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
-
 
 __all__ = ["SNTheory"]
 
@@ -41,13 +40,15 @@ class SNTheory:
         for type in self.standardization:
             if type not in _standardizations:
                 raise RuntimeError(
-                    f"Asked for standardization {type}. Must be one of {_standardizations}"
+                    f"Asked for standardization {type}. "
+                    f"Must be one of {_standardizations}"
                 )
 
         for type in self.populations:
             if type not in _obs_parent_populations:
                 raise RuntimeError(
-                    f"Asked for standardization {type}. Must be one of {_obs_parent_populations}"
+                    f"Asked for standardization {type}. "
+                    f"Must be one of {_obs_parent_populations}"
                 )
 
     def _validate_type(self, varibale):
@@ -63,5 +64,6 @@ class SNTheory:
         self.variables += variables
         self.standardization += standardization
         self.populations += populations
-        # This throws the error after it messes up the object. It crashes the program, but you don't have a working SNTheory object anymore.
+        # This throws the error after it messes up the object. It crashes the
+        # program, but you don't have a working SNTheory object anymore.
         self._validate()
