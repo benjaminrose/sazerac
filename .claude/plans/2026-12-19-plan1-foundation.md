@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Python ≥ 3.12 (set `requires-python = ">=3.12"` in Task 1c; no 3.13-only features); environment managed with uv; run tools via `uv run`.
-- PyMC ≥ 5.22 (locked 6.3.1); results are ArviZ 1.x `xarray.DataTree` objects as returned by `pm.sample`.
+- PyMC ≥ 6.0 (locked 6.3.1), the first release built on ArviZ 1.x (`arviz>=1.1`); results are ArviZ 1.x `xarray.DataTree` objects as returned by `pm.sample`.
 - All model math is differentiable PyTensor. The model is fully continuous (no discrete latent variables).
 - Default sampler is `nuts_sampler="nutpie"`.
 - Inputs are pre-standardization only; no silent placeholder uncertainties.
@@ -31,7 +31,7 @@
 2. An error column has a NaN, zero or negative value, or a supplied covariance matrix is not positive-definite. Expect `ValueError` naming the column (or SN index). Test in Task 5.
 3. A broken-linear break far outside the data (one piece nearly empty for every SN). Expect a finite log-probability and gradient (stable log normal CDF), equal to the linear model's within 1e-8 when the break is 10σ away. Test in Task 7a.
 4. A quadratic standardization when the latent's conditional width is very small (precise x1) or very large (noisy x1). Expect quadrature to match the high-order reference within tolerance in both regimes. Test in Task 7b.
-5. A spec with an unknown key, an unknown component or prior name, or a wrong `spec_version`, or two components registered under one name. Expect `ValueError` naming the offending key, name or version. Test in Tasks 3 and 6.
+5. A spec with an unknown key, an unknown component or prior name, a bad import path, or a wrong `spec_version`, or two components registered under one name. Expect `ValueError` naming the offending key, name, path or version. Test in Tasks 3 and 6.
 
 ---
 
@@ -108,7 +108,7 @@ def test_py_typed_shipped():
   - `name = "sazerac"`; a one-line `description`; `license = "MIT"`; `license-files = ["LICENSE"]`; `authors = [{name = "Benjamin Rose"}]` (no email); `keywords`; classifiers `Development Status :: 2 - Pre-Alpha`, `Intended Audience :: Science/Research`, `Topic :: Scientific/Engineering :: Astronomy`, `Programming Language :: Python :: 3.12`, `3.13`, `3.14`, `Typing :: Typed` (no `License ::` classifier).
   - `[project.urls]`: `Repository` and `Issues` on `https://github.com/benjaminrose/sazerac`, `Documentation = "https://sazerac.readthedocs.io"`.
   - `build-system.requires = ["hatchling>=1.27"]` (needed for SPDX `license`).
-  - Dependencies: lower bounds only, no upper caps; keep `click` (CLI is a goal); add a `jax` extra with `numpyro` and `blackjax` for GPU sampling.
+  - Dependencies: lower bounds only, no upper caps; `pymc>=6.0` and `arviz>=1.1` (PyMC 5.x returns the old `InferenceData`); keep `click` (CLI is a goal); add a `jax` extra with `numpyro` and `blackjax` for GPU sampling.
 - [ ] **Step 4:** `sazerac/__init__.py` sets `__version__` from `importlib.metadata.version("sazerac")`; create `py.typed`.
 - [ ] **Step 5:** `CITATION.cff` (cff-version 1.2.0): title, abstract (design §1 first paragraph), author Benjamin Rose with `orcid: https://orcid.org/0000-0002-1873-8973`, license MIT, repository URL, version and date matching `pyproject.toml`. `CHANGELOG.md` in Keep a Changelog form with an `## [Unreleased]` section listing the work so far.
 - [ ] **Step 6:** Run `uv lock`, `uv run pytest tests/test_packaging.py -v`, `uvx cffconvert --validate`, and `uv build`; then list the wheel and confirm it contains `sazerac/py.typed` and `LICENSE`. Expected: all pass.
@@ -194,7 +194,7 @@ Branch: `components`, from `priors`, PR base `priors`.
 - Consumes: `Prior`, `priors.from_spec` (Task 2).
 - Produces:
   - `class Component`: class attributes `kind: ClassVar[str]` (`"population"`, `"standardization"`, `"cosmology"`) and `params: ClassVar[dict[str, Prior]]`; `__init__(self, priors: Mapping[str, Prior] | None = None)` raising `ValueError` for unknown keys (message lists valid names); `resolved_priors(self) -> dict[str, Prior]`; `settings(self) -> dict[str, Any]` (non-prior constructor arguments, JSON-safe; default `{}`); `to_spec(self) -> dict[str, Any]` returning `{"type": <registered name>, "priors": {all resolved priors as specs}, **settings}`.
-  - Registry: concrete subclasses register on class creation (`__init_subclass__`) under `(kind, cls.__name__)`, or a `name=` class keyword. Registering a different class under an existing `(kind, name)` raises `ValueError`. `components.from_spec(kind: str, spec: Mapping[str, Any]) -> Component` rebuilds a component, raising `ValueError` for an unknown type or key. `components.registered(kind: str) -> list[str]`.
+  - Registry: concrete subclasses register on class creation (`__init_subclass__`) under `(kind, cls.__name__)`, or a `name=` class keyword. Registering a different class under an existing `(kind, name)` raises `ValueError`. `components.from_spec(kind: str, spec: Mapping[str, Any]) -> Component` rebuilds a component, raising `ValueError` for an unknown type or key. A `type` containing `:` is an import path (`"mypkg.dust:MyDust"`): import the module, check the class is a `Component` of that `kind` (registering it on import), and raise `ValueError` naming the path if the import fails or the class is not one. `to_spec()` writes a user component (one defined outside `sazerac`) as its import path so the spec reloads it. `components.registered(kind: str) -> list[str]`.
   - `@dataclass(frozen=True) class GaussianForm: mean: TensorLike; sigma: TensorLike` (later plans add `GaussianMixtureForm`, `ExponentialForm`).
   - `class Population(Component)`: `form(self, **params: TensorVariable) -> GaussianForm`; `draw(self, rng: np.random.Generator, size: int, **params: float) -> np.ndarray`.
   - `class Normal(Population)`: `params = {"mu": priors.Normal(0.0, 1.0), "sigma": priors.HalfNormal(1.0)}`.
@@ -251,6 +251,21 @@ def test_component_spec_roundtrip():
 def test_unknown_component_name_raises():
     with pytest.raises(ValueError, match="Cubic"):
         components.from_spec("standardization", {"type": "Cubic", "priors": {}})
+
+def test_import_path_component(tmp_path, monkeypatch):
+    (tmp_path / "userpkg.py").write_text(
+        "from sazerac.standardizations import Standardization\n"
+        "class Cubic(Standardization):\n"
+        "    params = {}\n"
+        "    def magnitude_shift(self, t, **p): return 0.01 * t**3\n"
+        "    def marginal_form(self, **p): return None\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    c = components.from_spec("standardization", {"type": "userpkg:Cubic", "priors": {}})
+    assert c.to_spec()["type"] == "userpkg:Cubic"
+
+def test_bad_import_path_raises():
+    with pytest.raises(ValueError, match="nopkg:Thing"):
+        components.from_spec("standardization", {"type": "nopkg:Thing", "priors": {}})
 
 def test_duplicate_registration_raises():
     with pytest.raises(ValueError, match="Linear"):
@@ -458,7 +473,7 @@ Branch: `builder`, from `sntheory-core`, PR base `sntheory-core`.
   - `builder.build_model(data: SNData, theory: SNTheory, cosmology: Cosmology, name: str = "sazerac") -> pm.Model`. Coords: `"sn"` (row index), `"observable"` (`(theory.magnitude, *theory.standardized_observables())`). Variable names: `"M_B"`, `"sigma_int"`, `f"{obs}_{param}"` for population parameters (`"x1_mu"`, `"x1_sigma"`), `f"{obs}_slope"` for slopes, cosmology params by their own name (`"Om0"`). Shared properties have no population prefix; later plans prefix population-own parameters with `f"{population}_"`.
   - The observed variable is named `"obs"` with dims `("sn",)` for the pointwise log-likelihood (one term per SN; the marginal over latents).
   - `diagnostics.ConvergenceReport` (frozen dataclass): `max_rhat: float`, `min_ess_bulk: float`, `n_divergent: int`, `ok: bool`; `diagnostics.check_convergence(idata: xarray.DataTree, rhat_max: float = 1.01, ess_min: float = 400.0) -> ConvergenceReport`.
-  - `class Sazerac`: `__init__(self, data: SNData, theory: SNTheory, cosmology: Cosmology, name: str = "sazerac")` validates (every observable in `theory.magnitude` and `theory.standardized_observables()` is in `data.observables`; otherwise `ValueError` naming it and listing available ones) and builds; `model: pm.Model` attribute; `sample(self, draws: int = 1000, tune: int = 1000, chains: int = 4, nuts_sampler: str = "nutpie", random_seed: int | None = None, **kwargs: Any) -> xarray.DataTree` (always stores the pointwise log-likelihood; runs `check_convergence` and `warnings.warn` when not ok); `summary(self) -> str` (theory summary plus priors and cosmology).
+  - `class Sazerac`: `__init__(self, data: SNData, theory: SNTheory, cosmology: Cosmology, name: str = "sazerac")` validates (every observable in `theory.magnitude` and `theory.standardized_observables()` is in `data.observables`; otherwise `ValueError` naming it and listing available ones) and builds; `model: pm.Model` attribute; `sample(self, draws: int = 1000, tune: int = 1000, chains: int = 4, nuts_sampler: str = "nutpie", random_seed: int | None = None, **kwargs: Any) -> xarray.DataTree` (always stores the pointwise log-likelihood; stores `spec.model_to_spec(theory, cosmology)` as a JSON string in the result's `attrs["sazerac_spec"]`, design §5.5; runs `check_convergence` and `warnings.warn` when not ok); `summary(self) -> str` (theory summary plus priors and cosmology).
   - `sazerac/__init__.py` exports exactly `SNData`, `SNTheory`, `SNPopulation`, `Sazerac`, `FlatLambdaCDM`, `Fixed` and the modules `priors`, `populations`, `standardizations`. `Normal` exists in both `priors` and `populations`, so neither is exported at top level; tests import `from sazerac.populations import Normal` and `from sazerac.standardizations import Linear`.
   - `tests/synthetic.py`: `TRUTH: dict[str, float]` = `{"M_B": -19.3, "x1_mu": 0.0, "x1_sigma": 1.0, "c_mu": 0.0, "c_sigma": 0.1, "x1_slope": -0.15, "c_slope": 3.0, "sigma_int": 0.1, "Om0": 0.3}`; `make_single_population(n_sn: int, seed: int, truth: Mapping[str, float] = TRUTH) -> SNData` with z ~ U(0.01, 1.2), errors m_B 0.05, x1 0.2, c 0.03 and cov(x1, c) = 0.001.
 
@@ -531,6 +546,8 @@ def test_recovers_truth():
     for k, v in TRUTH.items():
         assert abs(float(post[k].median()) - v) < 4 * float(post[k].std()), k
     assert "obs" in idata.log_likelihood
+    theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
+    assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
 ```
 
 - [ ] **Step 2:** Run `uv run pytest tests/test_sazerac.py -v`. Expected: FAIL.
