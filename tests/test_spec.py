@@ -91,3 +91,24 @@ def test_non_cosmology_component_raises():
     spec["cosmology"] = {"type": "Normal"}
     with pytest.raises(ValueError):
         model_from_spec(spec)
+
+
+def test_bool_spec_version_raises():
+    spec = model_to_spec(tripp(), FlatLambdaCDM()) | {"spec_version": True}
+    with pytest.raises(ValueError, match="spec_version"):
+        model_from_spec(spec)
+
+
+@pytest.mark.parametrize(
+    ("populations", "match"),
+    [
+        ("nope", "populations"),
+        (["nope"], "population spec 0"),
+        ([{"name": 3, "distributions": {}, "slopes": {}}], "name"),
+    ],
+)
+def test_malformed_population_specs_raise(populations, match):
+    spec = model_to_spec(tripp(), FlatLambdaCDM())
+    spec["theory"]["populations"] = populations
+    with pytest.raises(ValueError, match=match):
+        model_from_spec(spec)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from sazerac import components, priors
@@ -35,6 +36,12 @@ class SNPopulation:
     name: str
     distributions: Mapping[str, Population] = field(default_factory=dict)
     slopes: Mapping[str, Standardization] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "distributions", MappingProxyType(dict(self.distributions))
+        )
+        object.__setattr__(self, "slopes", MappingProxyType(dict(self.slopes)))
 
 
 def _check_types(
@@ -69,32 +76,72 @@ class SNTheory:
         dispersion: Prior = DEFAULT_DISPERSION,
         populations: Sequence[SNPopulation] = (),
     ) -> None:
-        self.magnitude = magnitude
-        self.distributions: dict[str, Population] = dict(distributions or {})
-        self.slopes: dict[str, Standardization] = dict(slopes or {})
-        self.absolute_magnitude = absolute_magnitude
-        self.dispersion = dispersion
-        self.populations: tuple[SNPopulation, ...] = tuple(populations)
+        for label, prior in (
+            ("absolute_magnitude", absolute_magnitude),
+            ("dispersion", dispersion),
+        ):
+            if not isinstance(prior, Prior):
+                raise TypeError(f"{label} must be a Prior, got {type(prior).__name__}")
+        self._magnitude = magnitude
+        self._distributions: Mapping[str, Population] = MappingProxyType(
+            dict(distributions or {})
+        )
+        self._slopes: Mapping[str, Standardization] = MappingProxyType(
+            dict(slopes or {})
+        )
+        self._absolute_magnitude = absolute_magnitude
+        self._dispersion = dispersion
+        self._populations: tuple[SNPopulation, ...] = tuple(populations)
         self._observables, self._resolved = self._resolve()
+
+    @property
+    def magnitude(self) -> str:
+        """The observed magnitude column name."""
+        return self._magnitude
+
+    @property
+    def distributions(self) -> Mapping[str, Population]:
+        """Read-only theory-level latent distributions."""
+        return self._distributions
+
+    @property
+    def slopes(self) -> Mapping[str, Standardization]:
+        """Read-only theory-level slopes."""
+        return self._slopes
+
+    @property
+    def absolute_magnitude(self) -> Prior:
+        """Prior on the absolute magnitude."""
+        return self._absolute_magnitude
+
+    @property
+    def dispersion(self) -> Prior:
+        """Prior on the intrinsic dispersion."""
+        return self._dispersion
+
+    @property
+    def populations(self) -> tuple[SNPopulation, ...]:
+        """The declared populations."""
+        return self._populations
 
     def _resolve(
         self,
     ) -> tuple[tuple[str, ...], dict[str, dict[str, tuple[Component, bool]]]]:
-        _check_types("theory", self.distributions, self.slopes, self.magnitude)
-        names = [p.name for p in self.populations]
+        _check_types("theory", self._distributions, self._slopes, self._magnitude)
+        names = [p.name for p in self._populations]
         dupes = sorted({n for n in names if names.count(n) > 1})
         if dupes:
             raise ValueError(f"Duplicate population name(s): {dupes}")
-        pops = self.populations or (SNPopulation("all"),)
+        pops = self._populations or (SNPopulation("all"),)
         for p in pops:
             _check_types(
-                f"population {p.name!r}", p.distributions, p.slopes, self.magnitude
+                f"population {p.name!r}", p.distributions, p.slopes, self._magnitude
             )
 
-        observables: list[str] = list(self.distributions)
+        observables: list[str] = list(self._distributions)
         for p in pops:
             observables += [o for o in p.distributions if o not in observables]
-        for o in (*self.slopes, *(s for p in pops for s in p.slopes)):
+        for o in (*self._slopes, *(s for p in pops for s in p.slopes)):
             if o not in observables:
                 raise ValueError(f"Slope for observable {o!r} has no distribution")
 
@@ -103,8 +150,8 @@ class SNTheory:
             props: dict[str, tuple[Component, bool]] = {}
             for o in observables:
                 for key, shared, own in (
-                    (o, self.distributions, p.distributions),
-                    (f"{o}_slope", self.slopes, p.slopes),
+                    (o, self._distributions, p.distributions),
+                    (f"{o}_slope", self._slopes, p.slopes),
                 ):
                     if o in own:
                         props[key] = (own[o], True)
@@ -149,9 +196,9 @@ class SNTheory:
         names = list(self._resolved)
         first = self._resolved[names[0]]
         lines = [
-            f"magnitude: {self.magnitude}",
-            f"absolute magnitude prior: {self.absolute_magnitude}",
-            f"dispersion prior: {self.dispersion}",
+            f"magnitude: {self._magnitude}",
+            f"absolute magnitude prior: {self._absolute_magnitude}",
+            f"dispersion prior: {self._dispersion}",
             "",
         ]
         width = max([len("property"), *(len(k) for k in first)])
@@ -171,11 +218,11 @@ class SNTheory:
     def to_spec(self) -> dict[str, Any]:
         """Return a canonical JSON-safe dict that ``from_spec`` rebuilds."""
         return {
-            "magnitude": self.magnitude,
-            "distributions": {k: v.to_spec() for k, v in self.distributions.items()},
-            "slopes": {k: v.to_spec() for k, v in self.slopes.items()},
-            "absolute_magnitude": self.absolute_magnitude.to_spec(),
-            "dispersion": self.dispersion.to_spec(),
+            "magnitude": self._magnitude,
+            "distributions": {k: v.to_spec() for k, v in self._distributions.items()},
+            "slopes": {k: v.to_spec() for k, v in self._slopes.items()},
+            "absolute_magnitude": self._absolute_magnitude.to_spec(),
+            "dispersion": self._dispersion.to_spec(),
             "populations": [
                 {
                     "name": p.name,
@@ -184,7 +231,7 @@ class SNTheory:
                     },
                     "slopes": {k: v.to_spec() for k, v in p.slopes.items()},
                 }
-                for p in self.populations
+                for p in self._populations
             ],
         }
 
@@ -192,20 +239,27 @@ class SNTheory:
     def from_spec(cls, spec: Mapping[str, Any]) -> SNTheory:
         """Build a theory from a ``to_spec`` dict, rejecting unknown or missing keys."""
         _check_keys("theory spec", spec, _THEORY_KEYS)
+        raw_pops = spec["populations"]
+        if not isinstance(raw_pops, list):
+            raise ValueError("'populations' in theory spec must be a list")
         pops = []
-        for i, entry in enumerate(spec["populations"]):
+        for i, entry in enumerate(raw_pops):
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"population spec {i} must be a mapping")
             _check_keys(f"population spec {i}", entry, _POPULATION_KEYS)
+            if not isinstance(entry["name"], str):
+                raise ValueError(f"'name' in population spec {i} must be a string")
             pops.append(
                 SNPopulation(
                     entry["name"],
-                    _components("population", entry["distributions"]),  # type: ignore[arg-type]
-                    _components("standardization", entry["slopes"]),  # type: ignore[arg-type]
+                    _populations(entry["distributions"]),
+                    _standardizations(entry["slopes"]),
                 )
             )
         return cls(
             magnitude=spec["magnitude"],
-            distributions=_components("population", spec["distributions"]),  # type: ignore[arg-type]
-            slopes=_components("standardization", spec["slopes"]),  # type: ignore[arg-type]
+            distributions=_populations(spec["distributions"]),
+            slopes=_standardizations(spec["slopes"]),
             absolute_magnitude=priors.from_spec(spec["absolute_magnitude"]),
             dispersion=priors.from_spec(spec["dispersion"]),
             populations=pops,
@@ -213,7 +267,7 @@ class SNTheory:
 
     def __repr__(self) -> str:
         return (
-            f"SNTheory(magnitude={self.magnitude!r}, "
+            f"SNTheory(magnitude={self._magnitude!r}, "
             f"observables={self.standardized_observables()}, "
             f"populations={list(self._resolved)})"
         )
@@ -228,5 +282,19 @@ def _check_keys(where: str, spec: Mapping[str, Any], allowed: tuple[str, ...]) -
         raise ValueError(f"Missing key(s) {missing} in {where}")
 
 
-def _components(kind: str, specs: Mapping[str, Any]) -> dict[str, Component]:
-    return {k: components.from_spec(kind, v) for k, v in specs.items()}
+def _populations(specs: Mapping[str, Any]) -> dict[str, Population]:
+    out: dict[str, Population] = {}
+    for k, v in specs.items():
+        comp = components.from_spec("population", v)
+        assert isinstance(comp, Population)
+        out[k] = comp
+    return out
+
+
+def _standardizations(specs: Mapping[str, Any]) -> dict[str, Standardization]:
+    out: dict[str, Standardization] = {}
+    for k, v in specs.items():
+        comp = components.from_spec("standardization", v)
+        assert isinstance(comp, Standardization)
+        out[k] = comp
+    return out

@@ -116,3 +116,40 @@ def test_summary_marks_own():
     )
     row = next(line for line in t.summary().splitlines() if line.startswith("x1"))
     assert row.split() == ["x1", "own", "shared"]
+
+
+def test_caller_mutation_has_no_effect():
+    d = {"x1": Normal()}
+    s = {"x1": Linear()}
+    pd = {"x1": Normal()}
+    pop = SNPopulation("a", distributions=pd)
+    t = SNTheory(distributions=d, slopes=s, populations=[pop])
+    before = t.to_spec()
+    d["c"] = Normal()
+    s["c"] = Linear()
+    pd["c"] = Normal()
+    assert t.to_spec() == before
+    assert list(pop.distributions) == ["x1"]
+
+
+def test_read_only_attributes():
+    t = tripp()
+    for attr in (
+        "magnitude",
+        "distributions",
+        "slopes",
+        "absolute_magnitude",
+        "dispersion",
+        "populations",
+    ):
+        with pytest.raises(AttributeError):
+            setattr(t, attr, None)
+    with pytest.raises(TypeError):
+        t.distributions["z"] = Normal()  # type: ignore[index]
+    with pytest.raises(TypeError):
+        SNPopulation("a").slopes["x"] = Linear()  # type: ignore[index]
+
+
+def test_prior_type_checked():
+    with pytest.raises(TypeError, match="dispersion"):
+        SNTheory(dispersion=0.1)  # type: ignore[arg-type]

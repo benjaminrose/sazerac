@@ -27,7 +27,7 @@ def model_to_spec(theory: SNTheory, cosmology: Cosmology) -> dict[str, Any]:
 def model_from_spec(spec: Mapping[str, Any]) -> tuple[SNTheory, Cosmology]:
     """Rebuild a theory and cosmology, rejecting bad versions and unknown keys."""
     version = spec.get("spec_version")
-    if version != SPEC_VERSION:
+    if isinstance(version, bool) or version != SPEC_VERSION:
         raise ValueError(
             f"Unsupported or missing spec_version {version!r}; "
             f"supported: {SPEC_VERSION}"
