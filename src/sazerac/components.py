@@ -74,6 +74,11 @@ class Component(ABC):
             )
         self._overrides = overrides
 
+    @classmethod
+    def spec_settings_keys(cls, spec: Mapping[str, Any]) -> tuple[str, ...]:
+        """Return the non-prior spec keys this class accepts for the given spec."""
+        return cls.settings_keys
+
     def resolved_priors(self) -> dict[str, Prior]:
         """Return the class default priors updated with this instance's overrides."""
         return {**self.params, **self._overrides}
@@ -135,7 +140,8 @@ def from_spec(kind: str, spec: Mapping[str, Any]) -> Component:
         raise ValueError(
             f"Unknown {kind} type {type_name!r}; registered: {registered(kind)}"
         )
-    allowed = {"type", "priors", *cls.settings_keys}
+    settings_keys = cls.spec_settings_keys(spec)
+    allowed = {"type", "priors", *settings_keys}
     unknown = sorted(set(spec) - allowed)
     if unknown:
         raise ValueError(
@@ -143,5 +149,5 @@ def from_spec(kind: str, spec: Mapping[str, Any]) -> Component:
             f"allowed: {sorted(allowed)}"
         )
     overrides = {k: priors.from_spec(v) for k, v in spec.get("priors", {}).items()}
-    settings = {k: spec[k] for k in cls.settings_keys if k in spec}
+    settings = {k: spec[k] for k in settings_keys if k in spec}
     return cls(priors=overrides, **settings)

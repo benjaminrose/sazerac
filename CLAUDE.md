@@ -37,7 +37,7 @@ Three input objects are combined by `Sazerac` into a single `pymc.Model`:
 
 - `SNData` (`sndata.py`): normalizes a CSV path, dict, pandas DataFrame or AstroPy `Table` into an AstroPy `Table` at `.data`, and records which column names hold the magnitude (`m`, `m_err`), survey and Ia probability. Extra kwargs go to `Table.read`/`Table.from_pandas`.
 - `SNTheory` (`sntheory.py`): three parallel lists, one entry per standardization variable: `variables` (data column names), `standardization` (`"linear" | "step" | "broken linear"`) and `populations` (`"normal" | "skewed normal"`). Allowed values live in the module-level `_standardizations` and `_obs_parent_populations` lists.
-- `Cosmology` (`cosmology.py`): wraps an AstroPy cosmology instance plus `cosmo_vars`, the parameter names intended to be sampled. Subclasses (`FlatLambdaCDM`, `LambdaCDM`, `wCDM`, `w0waCDM`) forward kwargs to the AstroPy constructor.
+- `Cosmology` (`cosmology.py`, a `Component` of kind `cosmology`): `E(z, **params)` and `distmod(z, **params)` build the distance modulus in the PyMC graph at a fixed reference H0 = 70 (`H0_REF`) by per-interval 8-node Gauss-Legendre integration of 1/E over the sorted unique redshifts. `FlatLambdaCDM` samples `Om0` (default `Uniform(0, 1)`); `Fixed(cosmology)` or `Fixed(astropy_class=..., **params)` wraps an AstroPy cosmology as graph constants. `Fixed.settings()` is `{"astropy_class": <name>, **constructor params as plain floats}` (assumed form); its spec keys are dynamic via `Component.spec_settings_keys`. `distmod` raises `ValueError` for z <= 0 or non-finite z. `LambdaCDM`, `wCDM`, `w0waCDM` return in design step 7.
 
 - `priors.py`: frozen, validated prior declarations (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) that build PyMC variables via `to_pymc(name, dims)` inside a `pm.Model`; `to_spec()`/`from_spec()` round-trip them as JSON-safe dicts. `TanAngle` makes `name_angle ~ Uniform` and a `tan` Deterministic. Not yet used by the combiner.
 - `components.py`: `Component` base class. A subclass declares `kind` (via abstract bases `Population`, `Standardization`), default `params` priors that instances override (`priors=`), and optional `settings()` (non-prior constructor arguments, listed in `settings_keys`). Concrete subclasses register under `(kind, name)` on class creation (name is the class name or `name=` keyword; `abstract=True` skips registration; a different class under an existing key raises `ValueError`). `to_spec()` writes `{"type", "priors", **settings}`; `components.from_spec(kind, spec)` rebuilds it, and a `type` like `"pkg.mod:Cls"` is an import path (used for user components outside `sazerac`).
@@ -52,14 +52,15 @@ Three input objects are combined by `Sazerac` into a single `pymc.Model`:
 
 Current limitations that matter when editing:
 
-- The cosmology is **not** sampled: `distmod` is evaluated once with the fixed AstroPy object and enters the graph as a constant. `cosmo_vars` is only used to size the `vars` coordinate.
 - The data column `z` is hard-coded, and population likelihoods currently pass the value column as its own error (TODO in code).
 - `step` and `broken linear` standardizations raise `NotImplementedError`. The CLI (`__main__.py`) has no `main` yet; `test_main.py` is `xfail`.
 - `sample()` wraps `pymc.sample` and optionally extends the returned ArviZ `InferenceData` with prior and posterior predictive draws. Default draws are tiny (50/50, 1 chain) for testing.
 
 ## Known Breakage
 
-`Sazerac` requires a magnitude column named by `SNData.m` (default `"m"`); test fixtures carry `m` and `m_err`. If the `m_err` column is missing, the model warns and uses a placeholder error of 0.1. `test_updating_sntheory` is a strict `xfail` until `"broken linear"` is implemented; remove the marker then.
+Old-combiner window (Tasks 4 to 7a): the old `Sazerac` (`sazerac.py`) still uses the removed cosmology API, so `tests/test_sazerac.py` is non-strict `xfail` at module level and `src/sazerac/sazerac.py` is excluded from mypy. Task 7a removes both.
+
+`Sazerac` requires a magnitude column named by `SNData.m` (default `"m"`); test fixtures carry `m` and `m_err`. If the `m_err` column is missing, the model warns and uses a placeholder error of 0.1. `test_updating_sntheory`'s own strict `xfail` was dropped in Task 4 because it conflicts with the module-level marker (it failed with `TypeError`, not `NotImplementedError`).
 
 ## Docs
 

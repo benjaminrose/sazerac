@@ -68,6 +68,7 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.mypy]
 python_version = "3.12"
 files = ["src"]
+exclude = ["src/sazerac/sazerac\\.py"]  # old combiner; removed in Task 7a
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

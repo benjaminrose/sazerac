@@ -1,5 +1,8 @@
 """Smoke test for an installed sazerac build."""
 
+import numpy as np
+import pytensor.tensor as pt
+
 import sazerac
 
 print(sazerac.__version__)
@@ -12,7 +15,7 @@ assert len(data.data) == 2
 theory = sazerac.SNTheory(["x1"], ["linear"], ["normal"])
 assert theory.variables == ["x1"]
 
-cosmo = sazerac.FlatLambdaCDM(H0=70, Om0=0.3)
-assert cosmo.distmod(0.1).value > 0
+mu = sazerac.FlatLambdaCDM().distmod(np.array([0.1]), Om0=pt.constant(0.3)).eval()
+assert mu[0] > 0
 
 print("smoke test ok")
