@@ -21,6 +21,13 @@
    :members:
 ```
 
+## sazerac.spec
+
+```{eval-rst}
+.. automodule:: sazerac.spec
+   :members:
+```
+
 ## sazerac.cosmology
 
 ```{eval-rst}
