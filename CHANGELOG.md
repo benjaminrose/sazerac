@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 - `sazerac.priors`: declarative prior classes (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) with spec round-trip.
 - `sazerac.components`, `sazerac.populations`, `sazerac.standardizations`: component interfaces, name registry with import-path user components, `Normal` population, and `Linear`, `BrokenLinear` and `Quadratic` standardizations.
 - `sazerac.cosmology`: sampled `FlatLambdaCDM` (in-graph distance modulus, Gauss-Legendre integral) and `Fixed` AstroPy cosmology; the old `LambdaCDM`, `wCDM`, `w0waCDM` wrappers are removed until design step 7.
+- `sazerac.SNData`: core form with observables, per-SN covariance (diagonal, pairwise or full) and validation; replaces the old column-name wrapper.
 
 ### Changed
 

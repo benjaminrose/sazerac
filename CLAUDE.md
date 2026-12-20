@@ -35,7 +35,7 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 Three input objects are combined by `Sazerac` into a single `pymc.Model`:
 
-- `SNData` (`sndata.py`): normalizes a CSV path, dict, pandas DataFrame or AstroPy `Table` into an AstroPy `Table` at `.data`, and records which column names hold the magnitude (`m`, `m_err`), survey and Ia probability. Extra kwargs go to `Table.read`/`Table.from_pandas`.
+- `SNData` (`sndata.py`): `SNData.from_table(data, observables, errors, covariances=None, redshift="z", survey=None)` takes a path, dict, DataFrame or AstroPy `Table` and builds `.values` (n_sn, k), per-SN `.covariance` (n_sn, k, k; diagonal from error columns plus optional pairwise covariance columns), `.z`, `.survey_labels` and `.table` (a copy of the input). Construction validates columns, NaNs, errors > 0, z > 0 and symmetric positive-definite covariances, raising `ValueError` that names the column or SN index. `SNData(table, observables, covariance)` takes a covariance array directly.
 - `SNTheory` (`sntheory.py`): three parallel lists, one entry per standardization variable: `variables` (data column names), `standardization` (`"linear" | "step" | "broken linear"`) and `populations` (`"normal" | "skewed normal"`). Allowed values live in the module-level `_standardizations` and `_obs_parent_populations` lists.
 - `Cosmology` (`cosmology.py`, a `Component` of kind `cosmology`): `E(z, **params)` and `distmod(z, **params)` build the distance modulus in the PyMC graph at a fixed reference H0 = 70 (`H0_REF`) by per-interval 8-node Gauss-Legendre integration of 1/E over the sorted unique redshifts. `FlatLambdaCDM` samples `Om0` (default `Uniform(0, 1)`); `Fixed(cosmology)` or `Fixed(astropy_class=..., **params)` wraps an AstroPy cosmology as graph constants. `Fixed.distmod` adds 5 log10(H0/H0_REF) to AstroPy's value so it is referenced to H0 = 70 like `FlatLambdaCDM`. `Fixed.settings()` is `{"astropy_class": <name>, **constructor params as plain floats}` (assumed form); its spec keys are dynamic via `Component.spec_settings_keys`. `distmod` raises `ValueError` for z <= 0 or non-finite z. `LambdaCDM`, `wCDM`, `w0waCDM` return in design step 7.
 
@@ -60,7 +60,7 @@ Current limitations that matter when editing:
 
 Old-combiner window (Tasks 4 to 7a): the old `Sazerac` (`sazerac.py`) still uses the removed cosmology API, so `tests/test_sazerac.py` is non-strict `xfail` at module level and `src/sazerac/sazerac.py` is excluded from mypy. Task 7a removes both.
 
-`Sazerac` requires a magnitude column named by `SNData.m` (default `"m"`); test fixtures carry `m` and `m_err`. If the `m_err` column is missing, the model warns and uses a placeholder error of 0.1. `test_updating_sntheory`'s own strict `xfail` was dropped in Task 4 because it conflicts with the module-level marker (it failed with `TypeError`, not `NotImplementedError`).
+The old combiner (`sazerac.py`) still uses the removed pre-Task-5 `SNData` API; its tests are xfail until Task 7a. `test_updating_sntheory`'s own strict `xfail` was dropped in Task 4 because it conflicts with the module-level marker.
 
 ## Docs
 

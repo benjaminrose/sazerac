@@ -7,10 +7,18 @@ import sazerac
 
 print(sazerac.__version__)
 
-data = sazerac.SNData(
-    {"z": [0.1, 0.2], "m": [19.0, 20.5], "m_err": [0.1, 0.1], "x1": [0.0, 1.0]}
+data = sazerac.SNData.from_table(
+    {
+        "z": [0.1, 0.2],
+        "m_B": [19.0, 20.5],
+        "m_B_err": [0.1, 0.1],
+        "x1": [0.0, 1.0],
+        "x1_err": [0.2, 0.2],
+    },
+    ["m_B", "x1"],
+    errors={"m_B": "m_B_err", "x1": "x1_err"},
 )
-assert len(data.data) == 2
+assert data.n_sn == 2 and data.covariance.shape == (2, 2, 2)
 
 theory = sazerac.SNTheory(["x1"], ["linear"], ["normal"])
 assert theory.variables == ["x1"]
