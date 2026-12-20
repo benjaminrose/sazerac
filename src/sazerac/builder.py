@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pymc as pm
+import pytensor
 import pytensor.tensor as pt
 from pymc.distributions.dist_math import normal_lcdf
 from pytensor.tensor import TensorVariable
@@ -33,7 +34,7 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-DEFAULT_NODES = 32
+DEFAULT_NODES = 24
 """Gauss-Hermite nodes per numerically integrated latent (set by the accuracy tests)."""
 
 
@@ -105,6 +106,29 @@ def _whiten(linv: TensorVariable, r: TensorVariable) -> TensorVariable:
     return pt.sum(linv[:, None, :, :] * r[:, :, None, :], axis=-1)
 
 
+def _linear_marginal(
+    cov: np.ndarray,
+    offset: TensorVariable,
+    sigma_int: TensorVariable,
+    terms: Sequence[tuple[int, Any, Any, Any]],
+) -> tuple[Any, TensorVariable, TensorVariable]:
+    """Return the mean (n_sn, D), Cholesky factor and its inverse after marginalizing.
+
+    ``terms`` holds (latent index, mean, sigma, slope) of each linearly entering latent.
+    """
+    d = cov.shape[-1]
+    e0 = _unit(d, 0)
+    alpha: Any = offset[:, None] * e0
+    s_pop = sigma_int**2 * pt.as_tensor(np.outer(e0, e0))
+    for k, mean, sigma, slope in terms:
+        a_k = pt.as_tensor(e0) * slope + _unit(d, k + 1)
+        s_pop = s_pop + sigma**2 * pt.outer(a_k, a_k)
+        alpha = alpha + mean * a_k
+    chol = cholesky(pt.as_tensor(cov) + s_pop[None, :, :])
+    eye = pt.as_tensor(np.broadcast_to(np.eye(d), cov.shape))
+    return alpha, chol, solve_triangular(chol, eye, lower=True)
+
+
 def _closed_form_logp(
     o: TensorVariable,
     cov: np.ndarray,
@@ -125,23 +149,16 @@ def _closed_form_logp(
     assert len(broken) <= 1
 
     # Marginalize every linear latent: o | (broken, fixed latents) ~ N(alpha, sigma_r).
-    alpha: Any = offset[:, None, None] * e0
-    s_pop = pt.zeros((d, d))
-    for k, lat in enumerate(latents):
-        e_k = _unit(d, k + 1)
-        if k in fixed:
-            value, shift = fixed[k]
-            alpha = alpha + shift[..., None] * e0 + value[..., None] * e_k
-        elif k not in broken:
+    terms = []
+    for k in free:
+        lat = latents[k]
+        if k not in broken:
             assert isinstance(lat.shift, LinearShift)
-            a_k = pt.as_tensor(e0) * lat.shift.slope + e_k
-            s_pop = s_pop + lat.sigma**2 * pt.outer(a_k, a_k)
-            alpha = alpha + lat.mean * a_k
-    s_pop = s_pop + sigma_int**2 * np.outer(e0, e0)
-    sigma_r = pt.as_tensor(cov) + s_pop[None, :, :]
-    chol = cholesky(sigma_r)
-    eye = pt.as_tensor(np.broadcast_to(np.eye(d), cov.shape))
-    linv = solve_triangular(chol, eye, lower=True)
+            terms.append((k, lat.mean, lat.sigma, lat.shift.slope))
+    alpha, chol, linv = _linear_marginal(cov, offset, sigma_int, terms)
+    alpha = alpha[:, None, :]
+    for k, (value, shift) in fixed.items():
+        alpha = alpha + shift[..., None] * e0 + value[..., None] * _unit(d, k + 1)
     half_logdet = pt.sum(pt.log(pt.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
     half_logdet = half_logdet[:, None]
     resid = o[:, None, :] - alpha
@@ -181,6 +198,66 @@ def _closed_form_logp(
     return pt.logaddexp(terms[0], terms[1])
 
 
+def _proposal(
+    o: TensorVariable,
+    cov: np.ndarray,
+    offset: TensorVariable,
+    sigma_int: TensorVariable,
+    latents: Sequence[Latent],
+    quad: Sequence[int],
+) -> tuple[TensorVariable, TensorVariable, TensorVariable]:
+    """Return the joint Gaussian conditional of the ``quad`` latents given an SN's data.
+
+    Returns the mean (n_sn, Q), a factor R with R R' = covariance (n_sn, Q, Q) and
+    log det R (n_sn,).
+    """
+    d = len(latents) + 1
+    e0 = _unit(d, 0)
+    # Other latents enter linearly; a broken-linear one uses its mean slope here only.
+    terms = []
+    for k, lat in enumerate(latents):
+        if k in quad:
+            continue
+        if isinstance(lat.shift, BrokenLinearShift):
+            slope = (lat.shift.slope_low + lat.shift.slope_high) / 2
+        else:
+            assert isinstance(lat.shift, LinearShift)
+            slope = lat.shift.slope
+        terms.append((k, lat.mean, lat.sigma, slope))
+    alpha, _, linv = _linear_marginal(cov, offset, sigma_int, terms)
+
+    # Linearize each shift about the latent's prior-times-own-measurement mean.
+    columns, prior_mean, prior_prec = [], [], []
+    for k in quad:
+        lat = latents[k]
+        assert lat.magnitude_shift is not None
+        var_meas = cov[:, k + 1, k + 1]
+        prec = 1.0 / lat.sigma**2 + 1.0 / var_meas
+        u0 = (lat.mean / lat.sigma**2 + o[:, k + 1] / var_meas) / prec
+        shift0 = lat.magnitude_shift(u0)
+        d_shift: Any = pytensor.grad(pt.sum(shift0), u0)
+        alpha = alpha + (shift0 - d_shift * u0)[:, None] * e0
+        columns.append(d_shift[:, None] * e0 + _unit(d, k + 1))
+        prior_mean.append(lat.mean * pt.ones_like(u0))
+        prior_prec.append(pt.ones_like(u0) / lat.sigma**2)
+    b = pt.stack(columns, axis=-1)  # (n_sn, D, Q)
+    w = pt.sum(linv[:, :, :, None] * b[:, None, :, :], axis=2)
+    r = pt.sum(linv * (o - alpha)[:, None, :], axis=-1)
+    p0 = pt.stack(prior_prec, axis=-1)
+    precision = pt.sum(w[:, :, :, None] * w[:, :, None, :], axis=1)
+    precision = precision + p0[:, :, None] * np.eye(len(quad))
+    h = p0 * pt.stack(prior_mean, axis=-1) + pt.sum(w * r[:, :, None], axis=1)
+    chol = cholesky(precision)
+    eye = pt.as_tensor(
+        np.broadcast_to(np.eye(len(quad)), (cov.shape[0], len(quad), len(quad)))
+    )
+    chol_inv = solve_triangular(chol, eye, lower=True)
+    factor = chol_inv.transpose(0, 2, 1)
+    mean = pt.sum(factor * pt.sum(chol_inv * h[:, None, :], axis=-1)[:, None, :], -1)
+    log_det = -pt.sum(pt.log(pt.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
+    return mean, factor, log_det
+
+
 def marginal_logp(
     o: TensorVariable,
     cov: np.ndarray,
@@ -193,6 +270,8 @@ def marginal_logp(
 
     ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
+    A second broken-linear latent is accurate only to about 1e-3 in logp because of its
+    kink (measured 3.5e-4 at 24 nodes).
     """
     broken = [
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
@@ -200,29 +279,31 @@ def marginal_logp(
     quad = [k for k, lat in enumerate(latents) if lat.shift is None or k in broken[1:]]
     if not quad:
         return _closed_form_logp(o, cov, offset, sigma_int, latents, {})[:, 0]
+    for k in quad:
+        if latents[k].magnitude_shift is None:
+            raise ValueError(f"Latent {k} needs magnitude_shift for quadrature")
 
-    # Tensor-product grid; each latent's nodes sit on its conditional given its own
-    # measurement, and the log-weights carry the prior-to-proposal density ratio.
+    # Tensor-product grid on the joint conditional of the quadrature latents given all
+    # of the SN's data; log-weights carry the exact prior-to-proposal density ratio.
     x, logw = gauss_hermite(n_quadrature)
     grid = np.indices((n_quadrature,) * len(quad)).reshape(len(quad), -1)
-    log_weight: Any = 0.0
+    mean, factor, log_det = _proposal(o, cov, offset, sigma_int, latents, quad)
+    nodes = mean[:, :, None] + pt.sum(factor[:, :, :, None] * x[grid], axis=2)
+    log_proposal = (
+        -0.5 * np.sum(x[grid] ** 2, axis=0)
+        - log_det[:, None]
+        - 0.5 * len(quad) * _LOG_2PI
+    )
+    log_weight: Any = np.sum(logw[grid], axis=0) - log_proposal
     fixed = {}
-    for k, idx in zip(quad, grid, strict=True):
-        lat = latents[k]
-        if lat.magnitude_shift is None:
-            raise ValueError(f"Latent {k} needs magnitude_shift for quadrature")
-        var_meas = cov[:, k + 1, k + 1]
-        prec = 1.0 / lat.sigma**2 + 1.0 / var_meas
-        centre = (lat.mean / lat.sigma**2 + o[:, k + 1] / var_meas) / prec
-        scale = 1.0 / pt.sqrt(prec)
-        u = centre[:, None] + scale[:, None] * x[idx]
-        log_prior = (
+    for q, k in enumerate(quad):
+        lat, u = latents[k], nodes[:, q, :]
+        log_weight = log_weight + (
             -0.5 * ((u - lat.mean) / lat.sigma) ** 2
             - pt.log(lat.sigma)
             - 0.5 * _LOG_2PI
         )
-        log_proposal = -0.5 * x[idx] ** 2 - pt.log(scale)[:, None] - 0.5 * _LOG_2PI
-        log_weight = log_weight + logw[idx] + log_prior - log_proposal
+        assert lat.magnitude_shift is not None
         fixed[k] = (u, lat.magnitude_shift(u))
     node_logp = _closed_form_logp(o, cov, offset, sigma_int, latents, fixed)
     return pt.logsumexp(node_logp + log_weight, axis=-1)

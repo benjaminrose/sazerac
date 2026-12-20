@@ -1,20 +1,23 @@
 """Tests for Gauss-Hermite quadrature marginalization of nonlinear standardizations.
 
-``builder.DEFAULT_NODES = 32``: the smallest n in {8, 12, 16, 24, 32} for which every
-reference test below passes at atol 1e-6. Max abs logp error per test (2026-12-20):
+``builder.DEFAULT_NODES = 24``: the smallest n in {8, 12, 16, 24, 32} for which every
+reference test below passes at atol 1e-6. Nodes sit on the joint Gaussian conditional
+of the quadrature latents given all of the SN's data (shifts linearized about each
+latent's prior-times-own-measurement mean). Max abs logp error per test (2026-12-20):
 
 ==================  =======  =======  =======  =======  =======
 test                n=8      n=12     n=16     n=24     n=32
 ==================  =======  =======  =======  =======  =======
-x1_err=0.02         1.2e-11  2.5e-13  2.5e-13  2.5e-13  2.5e-13
-x1_err=0.2          8.0e-08  9.5e-12  2.5e-13  2.5e-13  2.5e-13
-x1_err=2.0          2.3e-02  1.4e-03  3.2e-04  8.9e-06  4.5e-07
-two quadratic       1.6e-03  4.8e-05  9.9e-07  6.0e-10  3.9e-13
-broken + quadratic  5.4e-04  6.3e-06  9.1e-09  7.5e-11  1.5e-10
+x1_err=0.02         2.5e-13  2.5e-13  2.5e-13  2.5e-13  2.5e-13
+x1_err=0.2          8.1e-10  2.5e-13  2.5e-13  2.5e-13  2.5e-13
+x1_err=2.0          1.3e-02  5.5e-04  1.9e-06  2.3e-07  1.0e-09
+two quadratic       1.7e-09  6.5e-13  2.5e-13  2.4e-13  2.4e-13
+broken + quadratic  2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
 ==================  =======  =======  =======  =======  =======
 
-The noisy-x1 case sets the count: nodes are centred on each latent's prior times its
-own measurement, which ignores what m_B says about it.
+Not tested (no failing tests): with x1 curvature 0.1 and x1_err=2.0 the integrand is
+bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
+2.9e-7 at n=48, 3.3e-9 at n=64.
 """
 
 import json
