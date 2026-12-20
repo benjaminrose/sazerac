@@ -22,7 +22,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --extra dev --extra docs
+      - run: uv sync --locked --extra dev --extra docs
         env:
           UV_PYTHON: ${{ matrix.python-version }}
       - run: make check PYTEST_ARGS='-m "not slow"'
