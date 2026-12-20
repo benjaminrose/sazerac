@@ -7,6 +7,7 @@ from astropy.cosmology import FlatLambdaCDM
 from astropy.table import Table
 
 from sazerac import SNData
+from sazerac.standardizations import Standardization
 
 TRUTH: dict[str, float] = {
     "M_B": -19.3,
@@ -32,18 +33,29 @@ def measurement_covariance() -> np.ndarray:
 
 
 def make_single_population(
-    n_sn: int, seed: int, truth: Mapping[str, float] = TRUTH
+    n_sn: int,
+    seed: int,
+    truth: Mapping[str, float] = TRUTH,
+    x1_shift: Standardization | None = None,
 ) -> SNData:
-    """Draw a single-population Tripp dataset with linear x1 and c standardization."""
+    """Draw a single-population dataset with linear c and linear or given x1 shift.
+
+    ``x1_shift`` takes its parameters from ``truth`` as ``f"x1_{param}"``.
+    """
     rng = np.random.default_rng(seed)
     z = rng.uniform(0.01, 1.2, n_sn)
     x1 = rng.normal(truth["x1_mu"], truth["x1_sigma"], n_sn)
     c = rng.normal(truth["c_mu"], truth["c_sigma"], n_sn)
     mu = FlatLambdaCDM(H0=70.0, Om0=truth["Om0"]).distmod(z).value
+    if x1_shift is None:
+        shift_x1 = truth["x1_slope"] * x1
+    else:
+        params = {p: truth[f"x1_{p}"] for p in x1_shift.resolved_priors()}
+        shift_x1 = np.asarray(x1_shift.magnitude_shift(x1, **params))
     m_b = (
         mu
         + truth["M_B"]
-        + truth["x1_slope"] * x1
+        + shift_x1
         + truth["c_slope"] * c
         + rng.normal(0.0, truth["sigma_int"], n_sn)
     )

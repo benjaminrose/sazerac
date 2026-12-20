@@ -14,6 +14,13 @@
    :members:
 ```
 
+## sazerac.quadrature
+
+```{eval-rst}
+.. automodule:: sazerac.quadrature
+   :members:
+```
+
 ## sazerac.diagnostics
 
 ```{eval-rst}

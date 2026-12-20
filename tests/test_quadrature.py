@@ -1,0 +1,316 @@
+"""Tests for Gauss-Hermite quadrature marginalization of nonlinear standardizations.
+
+``builder.DEFAULT_NODES = 32``: the smallest n in {8, 12, 16, 24, 32} for which every
+reference test below passes at atol 1e-6. Max abs logp error per test (2026-12-20):
+
+==================  =======  =======  =======  =======  =======
+test                n=8      n=12     n=16     n=24     n=32
+==================  =======  =======  =======  =======  =======
+x1_err=0.02         1.2e-11  2.5e-13  2.5e-13  2.5e-13  2.5e-13
+x1_err=0.2          8.0e-08  9.5e-12  2.5e-13  2.5e-13  2.5e-13
+x1_err=2.0          2.3e-02  1.4e-03  3.2e-04  8.9e-06  4.5e-07
+two quadratic       1.6e-03  4.8e-05  9.9e-07  6.0e-10  3.9e-13
+broken + quadratic  5.4e-04  6.3e-06  9.1e-09  7.5e-11  1.5e-10
+==================  =======  =======  =======  =======  =======
+
+The noisy-x1 case sets the count: nodes are centred on each latent's prior times its
+own measurement, which ignores what m_B says about it.
+"""
+
+import json
+from collections.abc import Callable, Mapping
+
+import numpy as np
+import pytest
+from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
+from scipy import integrate
+from synthetic import COV_X1_C, ERRORS, TRUTH, make_single_population
+from test_sazerac import obs_logp, to_point
+
+from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory
+from sazerac.builder import DEFAULT_NODES, build_model
+from sazerac.populations import Normal
+from sazerac.quadrature import gauss_hermite
+from sazerac.spec import model_from_spec, model_to_spec
+from sazerac.standardizations import BrokenLinear, Linear, Quadratic
+
+X1_CURV, C_CURV = 0.05, 3.0
+S_LO, S_HI, BREAK = -0.1, -0.25, 0.5
+QUAD_TRUTH = {**TRUTH, "x1_curvature": 0.05}
+
+# Log integrand over latent values u of shape (..., n_latent), returning shape (...).
+LogDensity = Callable[[np.ndarray], np.ndarray]
+
+
+def theory(x1: object, c: object) -> SNTheory:
+    return SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": x1, "c": c},  # type: ignore[dict-item]
+    )
+
+
+def values(**extra: float) -> dict[str, float]:
+    """Untransformed free-variable values at TRUTH plus the given extras."""
+    out = {k: v for k, v in TRUTH.items() if not k.endswith("_slope")}
+    out["x1_slope_angle"] = np.arctan(TRUTH["x1_slope"])
+    out["c_slope_angle"] = np.arctan(TRUTH["c_slope"])
+    out.update(extra)
+    return out
+
+
+def dataset(n_sn: int, seed: int, x1_err: float = ERRORS["x1"]) -> SNData:
+    """Quadratic-x1 synthetic data with the given x1 error and one SN in the tails."""
+    truth = {**TRUTH, "x1_curvature": X1_CURV}
+    data = make_single_population(n_sn, seed, truth, x1_shift=Quadratic())
+    table = data.table
+    table["x1"][-1] = 3.5
+    table["c"][-1] = 0.3
+    rho = COV_X1_C / (ERRORS["x1"] * ERRORS["c"])
+    cov = np.diag([ERRORS["m_B"] ** 2, x1_err**2, ERRORS["c"] ** 2])
+    cov[1, 2] = cov[2, 1] = rho * x1_err * ERRORS["c"]
+    return SNData(table, ["m_B", "x1", "c"], np.broadcast_to(cov, (n_sn, 3, 3)))
+
+
+def gauss_logpdf(r: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    """Log density of N(0, cov) at the rows of ``r``."""
+    prec = np.linalg.inv(cov)
+    _, logdet = np.linalg.slogdet(2 * np.pi * cov)
+    return -0.5 * np.einsum("...i,ij,...j->...", r, prec, r) - 0.5 * logdet
+
+
+def norm_logpdf(x: np.ndarray, mu: float, sig: float) -> np.ndarray:
+    return -0.5 * ((x - mu) / sig) ** 2 - np.log(sig) - 0.5 * np.log(2 * np.pi)
+
+
+def bounds(o: np.ndarray, cov: np.ndarray, k: int, mu: float, sig: float) -> tuple:
+    """Integration range for latent k: 15 widths about its prior-times-own-data peak."""
+    prec = 1 / sig**2 + 1 / cov[k, k]
+    centre = (mu / sig**2 + o[k] / cov[k, k]) / prec
+    width = 15 / np.sqrt(prec)
+    return centre - width, centre + width
+
+
+def log_integral_1d(logf: LogDensity, lo: float, hi: float) -> float:
+    grid = np.linspace(lo, hi, 20001)
+    logs = logf(grid[:, None])
+    peak, scale = grid[np.argmax(logs)], float(logs.max())
+    val, _ = integrate.quad(
+        lambda u: np.exp(logf(np.array([u])) - scale),
+        lo,
+        hi,
+        points=[peak],
+        epsabs=1e-12,
+        epsrel=1e-12,
+        limit=500,
+    )
+    return float(np.log(val) + scale)
+
+
+def log_integral_2d(
+    logf: LogDensity, box: tuple, x_points: tuple[float, ...] = ()
+) -> float:
+    (xlo, xhi), (ylo, yhi) = box
+    gx, gy = np.meshgrid(np.linspace(xlo, xhi, 301), np.linspace(ylo, yhi, 301))
+    scale = float(logf(np.stack([gx, gy], axis=-1)).max())
+    points = [p for p in x_points if xlo < p < xhi]
+
+    def inner(x: float) -> float:
+        val, _ = integrate.quad(
+            lambda y: np.exp(logf(np.array([x, y])) - scale),
+            ylo,
+            yhi,
+            epsabs=1e-13,
+            epsrel=1e-12,
+            limit=200,
+        )
+        return val
+
+    if points:  # dblquad cannot take break points, so nest quad explicitly.
+        val, _ = integrate.quad(
+            inner, xlo, xhi, points=points, epsabs=1e-12, epsrel=1e-11, limit=200
+        )
+    else:
+        val, _ = integrate.dblquad(
+            lambda y, x: np.exp(logf(np.array([x, y])) - scale),
+            xlo,
+            xhi,
+            ylo,
+            yhi,
+            epsabs=1e-12,
+            epsrel=1e-11,
+        )
+    return float(np.log(val) + scale)
+
+
+def distmod(data: SNData) -> np.ndarray:
+    return AstropyFlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z).value
+
+
+def quadratic_x1_reference(data: SNData) -> np.ndarray:
+    """Quad over u_x1 against the forward shift; linear c marginalized analytically."""
+    t = TRUTH
+    mu = distmod(data)
+    shift = Quadratic()
+    a_c = np.array([t["c_slope"], 0.0, 1.0])
+    pop = t["c_sigma"] ** 2 * np.outer(a_c, a_c)
+    pop[0, 0] += t["sigma_int"] ** 2
+    out = []
+    for i in range(data.n_sn):
+        o, cov = data.values[i], data.covariance[i] + pop
+
+        def logf(u: np.ndarray, i: int = i, o: np.ndarray = o, cov=cov) -> np.ndarray:
+            u1 = u[..., 0]
+            m = mu[i] + t["M_B"] + t["c_slope"] * t["c_mu"]
+            m = m + shift.magnitude_shift(u1, slope=t["x1_slope"], curvature=X1_CURV)
+            mean = np.stack([m, u1, np.full_like(u1, t["c_mu"])], axis=-1)
+            prior = norm_logpdf(u1, t["x1_mu"], t["x1_sigma"])
+            return gauss_logpdf(o - mean, cov) + prior
+
+        lo, hi = bounds(o, data.covariance[i], 1, t["x1_mu"], t["x1_sigma"])
+        out.append(log_integral_1d(logf, lo, hi))
+    return np.array(out)
+
+
+def two_latent_reference(
+    data: SNData,
+    x1_shift: Callable[[np.ndarray], np.ndarray],
+    x1_points: tuple[float, ...],
+) -> np.ndarray:
+    """Integrate u_x1 and u_c directly against the forward shifts and densities."""
+    t = TRUTH
+    mu = distmod(data)
+    c_shift = Quadratic()
+    out = []
+    for i in range(data.n_sn):
+        o = data.values[i]
+        cov = data.covariance[i].copy()
+        cov[0, 0] += t["sigma_int"] ** 2
+
+        def logf(u: np.ndarray, i: int = i, o: np.ndarray = o, cov=cov) -> np.ndarray:
+            u1, u2 = u[..., 0], u[..., 1]
+            m = mu[i] + t["M_B"] + x1_shift(u1)
+            m = m + c_shift.magnitude_shift(u2, slope=t["c_slope"], curvature=C_CURV)
+            mean = np.stack([m, u1, u2], axis=-1)
+            prior = norm_logpdf(u1, t["x1_mu"], t["x1_sigma"])
+            prior = prior + norm_logpdf(u2, t["c_mu"], t["c_sigma"])
+            return gauss_logpdf(o - mean, cov) + prior
+
+        box = (
+            bounds(o, data.covariance[i], 1, t["x1_mu"], t["x1_sigma"]),
+            bounds(o, data.covariance[i], 2, t["c_mu"], t["c_sigma"]),
+        )
+        out.append(log_integral_2d(logf, box, x1_points))
+    return np.array(out)
+
+
+def model_logp(
+    data: SNData, th: SNTheory, vals: Mapping[str, float], n: int
+) -> np.ndarray:
+    return obs_logp(build_model(data, th, FlatLambdaCDM(), n_quadrature=n), vals)
+
+
+def quadratic_x1_case(x1_err: float, n: int) -> np.ndarray:
+    data = dataset(12, seed=11, x1_err=x1_err)
+    th = theory(Quadratic(), Linear())
+    got = model_logp(data, th, values(x1_curvature=X1_CURV), n)
+    return np.abs(got - quadratic_x1_reference(data))
+
+
+def two_quadratic_case(n: int) -> np.ndarray:
+    data = dataset(4, seed=12)
+    vals = values(x1_curvature=X1_CURV, c_curvature=C_CURV)
+    got = model_logp(data, theory(Quadratic(), Quadratic()), vals, n)
+
+    def x1_shift(u: np.ndarray) -> np.ndarray:
+        return Quadratic().magnitude_shift(
+            u, slope=TRUTH["x1_slope"], curvature=X1_CURV
+        )
+
+    return np.abs(got - two_latent_reference(data, x1_shift, ()))
+
+
+def broken_quadratic_case(n: int) -> np.ndarray:
+    data = dataset(4, seed=13)
+    vals = values(
+        x1_slope_low_angle=np.arctan(S_LO),
+        x1_slope_high_angle=np.arctan(S_HI),
+        c_curvature=C_CURV,
+    )
+    del vals["x1_slope_angle"]
+    th = theory(BrokenLinear(break_point=BREAK), Quadratic())
+    got = model_logp(data, th, vals, n)
+    broken = BrokenLinear(break_point=BREAK)
+
+    def x1_shift(u: np.ndarray) -> np.ndarray:
+        return broken.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
+
+    return np.abs(got - two_latent_reference(data, x1_shift, (BREAK,)))
+
+
+def test_gauss_hermite_integrates_normal_moments():
+    x, logw = gauss_hermite(12)
+    assert x.dtype == logw.dtype == np.float64
+    w = np.exp(logw)
+    assert w.sum() == pytest.approx(1.0, abs=1e-14)
+    assert (w * x**2).sum() == pytest.approx(1.0, abs=1e-13)
+    assert (w * x**4).sum() == pytest.approx(3.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("x1_err", [0.02, 0.2, 2.0])  # narrow to wide conditional
+def test_quadratic_logp_matches_reference(x1_err):
+    assert quadratic_x1_case(x1_err, DEFAULT_NODES).max() < 1e-6
+
+
+def test_two_quadrature_latents():
+    assert two_quadratic_case(DEFAULT_NODES).max() < 1e-6
+
+
+def test_broken_inside_quadrature():
+    assert broken_quadratic_case(DEFAULT_NODES).max() < 1e-6
+
+
+def test_quadrature_gradient_finite():
+    data = dataset(10, seed=14, x1_err=2.0)
+    model = Sazerac(data, theory(Quadratic(), Quadratic()), FlatLambdaCDM()).model
+    for curv in (0.0, 0.1, 2.0):
+        vals = values(x1_curvature=curv, c_curvature=-curv)
+        point = to_point(model, vals)
+        assert np.all(np.isfinite(obs_logp(model, vals)))
+        assert np.all(np.isfinite(model.compile_dlogp()(point)))
+
+
+def test_quadrature_zero_curvature_equals_linear():
+    data = dataset(10, seed=15)
+    quad = Sazerac(data, theory(Quadratic(), Linear()), FlatLambdaCDM()).model
+    lin = Sazerac(data, theory(Linear(), Linear()), FlatLambdaCDM()).model
+    np.testing.assert_allclose(
+        obs_logp(quad, values(x1_curvature=0.0)),
+        obs_logp(lin, values()),
+        rtol=0,
+        atol=1e-9,
+    )
+
+
+def test_two_broken_linear_builds_finite():
+    data = dataset(8, seed=16)
+    th = theory(BrokenLinear(), BrokenLinear())
+    model = Sazerac(data, th, FlatLambdaCDM()).model
+    point = model.initial_point()
+    assert all(np.all(np.isfinite(x)) for x in model.compile_logp(sum=False)(point))
+    assert np.all(np.isfinite(model.compile_dlogp()(point)))
+
+
+# Short chains can exceed R-hat 1.01; recovery is what this test checks.
+@pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
+@pytest.mark.slow
+def test_recovers_quadratic_truth():
+    data = make_single_population(500, seed=21, truth=QUAD_TRUTH, x1_shift=Quadratic())
+    th = theory(Quadratic(), Linear())
+    s = Sazerac(data, th, FlatLambdaCDM())
+    idata = s.sample(draws=500, tune=500, chains=2, random_seed=4)
+    post = idata.posterior
+    for k in ("x1_curvature", "M_B", "x1_slope"):
+        diff = abs(float(post[k].median()) - QUAD_TRUTH[k])
+        assert diff < 4 * float(post[k].std()), k
+    theory_back, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
+    assert model_to_spec(theory_back, cosmo) == model_to_spec(th, FlatLambdaCDM())

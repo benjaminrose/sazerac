@@ -21,7 +21,7 @@ from sazerac.diagnostics import (
 )
 from sazerac.populations import Normal
 from sazerac.spec import model_from_spec, model_to_spec
-from sazerac.standardizations import BrokenLinear, Linear, Quadratic
+from sazerac.standardizations import BrokenLinear, Linear
 
 S_LO, S_HI = -0.1, -0.25
 
@@ -257,7 +257,7 @@ def test_magnitude_only_theory():
     assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
 
 
-def test_unsupported_theories_raise():
+def test_multiple_populations_raise():
     data = make_single_population(10, seed=0)
     with pytest.raises(NotImplementedError, match="Multiple populations"):
         Sazerac(
@@ -265,15 +265,6 @@ def test_unsupported_theories_raise():
             SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
             FlatLambdaCDM(),
         )
-    quad = SNTheory(distributions={"x1": Normal()}, slopes={"x1": Quadratic()})
-    with pytest.raises(NotImplementedError, match="closed-form marginal"):
-        Sazerac(data, quad, FlatLambdaCDM())
-    two = SNTheory(
-        distributions={"x1": Normal(), "c": Normal()},
-        slopes={"x1": BrokenLinear(), "c": BrokenLinear()},
-    )
-    with pytest.raises(NotImplementedError, match="More than one broken-linear"):
-        Sazerac(data, two, FlatLambdaCDM())
 
 
 def test_summary_lists_parameters_and_cosmology():
@@ -307,6 +298,10 @@ def test_check_convergence_ok_and_failures():
     assert report.n_divergent == 3 and not report.ok
 
 
+# arviz_stats divides by zero variance for the constant variable; that is expected.
+@pytest.mark.filterwarnings(
+    "ignore:invalid value encountered in scalar divide:RuntimeWarning:arviz_stats"
+)
 def test_check_convergence_nan_fails_but_constant_is_exempt():
     rng = np.random.default_rng(1)
     no_div = np.zeros((4, 1000), bool)

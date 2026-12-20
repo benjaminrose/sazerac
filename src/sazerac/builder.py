@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -17,11 +18,13 @@ from pytensor.tensor.linalg import cholesky, solve_triangular
 from sazerac.cosmology import Cosmology
 from sazerac.populations import GaussianForm, Population
 from sazerac.priors import Prior
+from sazerac.quadrature import gauss_hermite
 from sazerac.sndata import SNData
 from sazerac.sntheory import SNTheory
 from sazerac.standardizations import BrokenLinearShift, LinearShift, Standardization
 
 __all__ = [
+    "DEFAULT_NODES",
     "Latent",
     "build_model",
     "check_observables",
@@ -30,19 +33,21 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-_TWO_BROKEN = (
-    "More than one broken-linear standardization is not supported yet "
-    "(numerical quadrature)"
-)
+DEFAULT_NODES = 32
+"""Gauss-Hermite nodes per numerically integrated latent (set by the accuracy tests)."""
 
 
 @dataclass(frozen=True)
 class Latent:
-    """A Gaussian latent true value and the shift it adds to the magnitude."""
+    """A Gaussian latent true value and the shift it adds to the magnitude.
+
+    ``shift`` is the closed form, or None when ``magnitude_shift`` must be integrated.
+    """
 
     mean: Any
     sigma: Any
-    shift: LinearShift | BrokenLinearShift
+    shift: LinearShift | BrokenLinearShift | None
+    magnitude_shift: Callable[[Any], Any] | None = None
 
 
 def check_observables(data: SNData, theory: SNTheory) -> tuple[str, ...]:
@@ -95,54 +100,54 @@ def _unit(d: int, k: int) -> np.ndarray:
     return e
 
 
-def _solve_lower(chol: TensorVariable, b: TensorVariable) -> TensorVariable:
-    """Solve ``L x = b`` per SN for vectors ``b`` of shape (n_sn, D)."""
-    return solve_triangular(chol, b[..., None], lower=True)[..., 0]
+def _whiten(linv: TensorVariable, r: TensorVariable) -> TensorVariable:
+    """Return ``L^-1 r`` for ``r`` of shape (n_sn, n_nodes, D), given (n_sn, D, D)."""
+    return pt.sum(linv[:, None, :, :] * r[:, :, None, :], axis=-1)
 
 
-def marginal_logp(
+def _closed_form_logp(
     o: TensorVariable,
     cov: np.ndarray,
     offset: TensorVariable,
     sigma_int: TensorVariable,
     latents: Sequence[Latent],
+    fixed: Mapping[int, tuple[TensorVariable, TensorVariable]],
 ) -> TensorVariable:
-    """Return the per-SN log-likelihood of ``o`` marginalized over Gaussian latents.
+    """Return the (n_sn, n_nodes) log-likelihood with ``fixed`` latents held at nodes.
 
-    ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B.
+    ``fixed`` maps a latent index to its (n_sn, n_nodes) values and magnitude shifts;
+    every other latent is linear or the single broken-linear one, marginalized exactly.
     """
     d = len(latents) + 1
     e0 = _unit(d, 0)
-    broken = [
-        k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
-    ]
-    if len(broken) > 1:
-        raise NotImplementedError(_TWO_BROKEN)
+    free = [k for k in range(len(latents)) if k not in fixed]
+    broken = [k for k in free if isinstance(latents[k].shift, BrokenLinearShift)]
+    assert len(broken) <= 1
 
-    # Marginalize every linear latent: o | (broken latent) ~ N(alpha + ..., sigma_r).
-    alpha0 = offset
-    alpha_rest: list[Any] = []
+    # Marginalize every linear latent: o | (broken, fixed latents) ~ N(alpha, sigma_r).
+    alpha: Any = offset[:, None, None] * e0
     s_pop = pt.zeros((d, d))
-    for k, lat in enumerate(latents, start=1):
-        if k - 1 in broken:
-            alpha_rest.append(pt.zeros(()))
-            continue
-        assert isinstance(lat.shift, LinearShift)
-        a_k = pt.as_tensor(e0) * lat.shift.slope + _unit(d, k)
-        s_pop = s_pop + lat.sigma**2 * pt.outer(a_k, a_k)
-        alpha0 = alpha0 + lat.shift.slope * lat.mean
-        alpha_rest.append(pt.as_tensor(lat.mean))
+    for k, lat in enumerate(latents):
+        e_k = _unit(d, k + 1)
+        if k in fixed:
+            value, shift = fixed[k]
+            alpha = alpha + shift[..., None] * e0 + value[..., None] * e_k
+        elif k not in broken:
+            assert isinstance(lat.shift, LinearShift)
+            a_k = pt.as_tensor(e0) * lat.shift.slope + e_k
+            s_pop = s_pop + lat.sigma**2 * pt.outer(a_k, a_k)
+            alpha = alpha + lat.mean * a_k
     s_pop = s_pop + sigma_int**2 * np.outer(e0, e0)
     sigma_r = pt.as_tensor(cov) + s_pop[None, :, :]
     chol = cholesky(sigma_r)
+    eye = pt.as_tensor(np.broadcast_to(np.eye(d), cov.shape))
+    linv = solve_triangular(chol, eye, lower=True)
     half_logdet = pt.sum(pt.log(pt.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
-    alpha_cols = [alpha0 * pt.ones(o.shape[0])] + [
-        a * pt.ones(o.shape[0]) for a in alpha_rest
-    ]
-    alpha = pt.stack(alpha_cols, axis=-1)
+    half_logdet = half_logdet[:, None]
+    resid = o[:, None, :] - alpha
 
     if not broken:
-        w = _solve_lower(chol, o - alpha)
+        w = _whiten(linv, resid)
         return -0.5 * (d * _LOG_2PI + pt.sum(w**2, axis=-1)) - half_logdet
 
     j = broken[0] + 1
@@ -157,9 +162,8 @@ def marginal_logp(
     terms = []
     for slope, m_offset, side in pieces:
         beta = pt.as_tensor(e0) * slope + _unit(d, j)
-        alpha_p = alpha + pt.as_tensor(e0) * m_offset
-        v = _solve_lower(chol, pt.broadcast_to(beta, o.shape))
-        w = _solve_lower(chol, o - alpha_p - beta * mu_j)
+        v = pt.sum(linv * beta, axis=-1)[:, None, :]
+        w = _whiten(linv, resid - pt.as_tensor(e0) * m_offset - beta * mu_j)
         q = pt.sum(v**2, axis=-1)  # beta' Sigma_r^-1 beta
         t = pt.sum(v * w, axis=-1)  # beta' Sigma_r^-1 (o - mean_p)
         denom = 1.0 + var_j * q
@@ -177,14 +181,66 @@ def marginal_logp(
     return pt.logaddexp(terms[0], terms[1])
 
 
+def marginal_logp(
+    o: TensorVariable,
+    cov: np.ndarray,
+    offset: TensorVariable,
+    sigma_int: TensorVariable,
+    latents: Sequence[Latent],
+    n_quadrature: int = DEFAULT_NODES,
+) -> TensorVariable:
+    """Return the per-SN log-likelihood of ``o`` marginalized over Gaussian latents.
+
+    ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
+    and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
+    """
+    broken = [
+        k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
+    ]
+    quad = [k for k, lat in enumerate(latents) if lat.shift is None or k in broken[1:]]
+    if not quad:
+        return _closed_form_logp(o, cov, offset, sigma_int, latents, {})[:, 0]
+
+    # Tensor-product grid; each latent's nodes sit on its conditional given its own
+    # measurement, and the log-weights carry the prior-to-proposal density ratio.
+    x, logw = gauss_hermite(n_quadrature)
+    grid = np.indices((n_quadrature,) * len(quad)).reshape(len(quad), -1)
+    log_weight: Any = 0.0
+    fixed = {}
+    for k, idx in zip(quad, grid, strict=True):
+        lat = latents[k]
+        if lat.magnitude_shift is None:
+            raise ValueError(f"Latent {k} needs magnitude_shift for quadrature")
+        var_meas = cov[:, k + 1, k + 1]
+        prec = 1.0 / lat.sigma**2 + 1.0 / var_meas
+        centre = (lat.mean / lat.sigma**2 + o[:, k + 1] / var_meas) / prec
+        scale = 1.0 / pt.sqrt(prec)
+        u = centre[:, None] + scale[:, None] * x[idx]
+        log_prior = (
+            -0.5 * ((u - lat.mean) / lat.sigma) ** 2
+            - pt.log(lat.sigma)
+            - 0.5 * _LOG_2PI
+        )
+        log_proposal = -0.5 * x[idx] ** 2 - pt.log(scale)[:, None] - 0.5 * _LOG_2PI
+        log_weight = log_weight + logw[idx] + log_prior - log_proposal
+        fixed[k] = (u, lat.magnitude_shift(u))
+    node_logp = _closed_form_logp(o, cov, offset, sigma_int, latents, fixed)
+    return pt.logsumexp(node_logp + log_weight, axis=-1)
+
+
 def build_model(
-    data: SNData, theory: SNTheory, cosmology: Cosmology, name: str = "sazerac"
+    data: SNData,
+    theory: SNTheory,
+    cosmology: Cosmology,
+    name: str = "sazerac",
+    n_quadrature: int = DEFAULT_NODES,
 ) -> pm.Model:
-    """Build a single-population model with closed-form per-SN marginal likelihoods.
+    """Build a single-population model with per-SN marginal likelihoods.
 
     The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
     the full per-SN marginal over all observables (stored as data ``"observations"``).
     ``name`` labels the analysis; it is not used as a PyMC name prefix.
+    ``n_quadrature`` is the Gauss-Hermite node count per numerically integrated latent.
     """
     observables = check_observables(data, theory)
     components = _components(theory)
@@ -202,8 +258,9 @@ def build_model(
         def own(obs: str, component: Any) -> dict[str, Any]:
             return {p: params[f"{obs}_{p}"] for p in component.resolved_priors()}
 
-        latents = []
-        n_broken = 0
+        # Per latent: population mean and sigma, then standardization params.
+        flat: list[Any] = []
+        std_info: list[tuple[Standardization | None, list[str]]] = []
         for obs, (pop, std) in components.items():
             form = pop.form(**own(obs, pop))
             if not isinstance(form, GaussianForm):
@@ -211,51 +268,35 @@ def build_model(
                     f"Population for {obs!r} returned {type(form).__name__}; "
                     "only GaussianForm is supported"
                 )
-            if std is None:
-                shift: LinearShift | BrokenLinearShift | None = LinearShift(0.0)
-            else:
-                shift = std.marginal_form(**own(obs, std))
-            if shift is None:
-                raise NotImplementedError(
-                    f"Standardization {type(std).__name__} of {obs!r}: nonlinear "
-                    "standardizations without a closed-form marginal are not "
-                    "supported yet (numerical quadrature)"
-                )
-            n_broken += isinstance(shift, BrokenLinearShift)
-            if n_broken > 1:
-                raise NotImplementedError(_TWO_BROKEN)
-            latents.append(Latent(form.mean, form.sigma, shift))
+            std_params = {} if std is None else own(obs, std)
+            flat += [form.mean, form.sigma, *std_params.values()]
+            std_info.append((std, list(std_params)))
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}
         offset = cosmology.distmod(data.z, **cosmo) + params["M_B"]
 
-        # Flatten every tensor the marginal needs into CustomDist parameters.
-        flat: list[Any] = [offset, params["sigma_int"]]
-        for lat in latents:
-            flat += [lat.mean, lat.sigma, *_shift_fields(lat.shift)]
+        # Every tensor the marginal needs is a CustomDist parameter.
+        flat = [offset, params["sigma_int"], *flat]
         flat = [pt.as_tensor(x, dtype="float64") for x in flat]
-        kinds = [type(lat.shift) for lat in latents]
 
         def logp(value: TensorVariable, *args: TensorVariable) -> TensorVariable:
             it = iter(args)
             off, sig_int = next(it), next(it)
             lats = []
-            for kind in kinds:
+            for std, names in std_info:
                 mean, sigma = next(it), next(it)
-                n_fields = 1 if kind is LinearShift else 3
-                lats.append(
-                    Latent(mean, sigma, kind(*[next(it) for _ in range(n_fields)]))
-                )
+                p = {n: next(it) for n in names}
+                if std is None:
+                    lats.append(Latent(mean, sigma, LinearShift(0.0)))
+                else:
+                    shift = std.marginal_form(**p)
+                    lats.append(
+                        Latent(mean, sigma, shift, partial(std.magnitude_shift, **p))
+                    )
             o = pt.concatenate([value[:, None], pt.as_tensor(values[:, 1:])], axis=1)
-            return marginal_logp(o, cov, off, sig_int, lats)
+            return marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
 
         # The observed value is the magnitude column, so "obs" has dims ("sn",) and one
         # pointwise term per SN; the other observables enter the logp as constants.
         pm.CustomDist("obs", *flat, logp=logp, observed=values[:, 0], dims="sn")
     return model
-
-
-def _shift_fields(shift: LinearShift | BrokenLinearShift) -> list[Any]:
-    if isinstance(shift, LinearShift):
-        return [shift.slope]
-    return [shift.slope_low, shift.slope_high, shift.break_point]
