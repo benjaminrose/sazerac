@@ -47,20 +47,20 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 1. Coords `"sn"` and `"observable"` = `(theory.magnitude, *theory.standardized_observables())`; data values and covariances are reordered to it and extra data observables dropped.
 2. Parameters from `parameter_priors(theory, cosmology)`: `M_B`, `sigma_int`, cosmology params by name (`Om0`), then per observable `f"{obs}_{param}"` for population and standardization params (`x1_mu`, `x1_sigma`, `x1_slope`; `x1_slope_low`, `x1_slope_high`, `x1_break_point` unless the break is fixed). `TanAngle` priors also create `<name>_angle`.
-3. `"obs"` is a `pm.CustomDist` with dims `("sn",)`: its observed value is the magnitude column and the other observables enter its logp as constants, so the pointwise log-likelihood has one term per SN. The logp is `marginal_logp`, the closed-form marginal over the Gaussian latents (batched Cholesky): all-linear latents give one multivariate normal with covariance C_i + A diag(sigma^2) A^T + sigma_int^2 e0 e0^T; one broken-linear latent gives a log-sum-exp of two normal-times-log-normal-CDF terms (`pymc...dist_math.normal_lcdf`, stable in the tails, Sherman-Morrison for the rank-one update).
+3. The reordered observation matrix is stored as `pm.Data("observations", dims=("sn", "observable"))` (in `constant_data` of the results). `"obs"` is a `pm.CustomDist` with dims `("sn",)`: its observed value is the magnitude column and the other observables enter its logp as constants, so the pointwise log-likelihood has one term per SN. The logp is `marginal_logp`, the closed-form marginal over the Gaussian latents (batched Cholesky): all-linear latents give one multivariate normal with covariance C_i + A diag(sigma^2) A^T + sigma_int^2 e0 e0^T; one broken-linear latent gives a log-sum-exp of two normal-times-log-normal-CDF terms (`pymc...dist_math.normal_lcdf`, stable in the tails, Sherman-Morrison for the rank-one update).
 
-`Sazerac.sample()` runs `pm.sample` (default `nuts_sampler="nutpie"`), always stores the pointwise log-likelihood, writes `json.dumps(model_to_spec(...))` to `idata.attrs["sazerac_spec"]`, and warns (`diagnostics.ConvergenceWarning`) when `diagnostics.check_convergence` (max rank R-hat <= 1.01, min bulk ESS >= 400, no divergences) fails. `summary()` adds parameter priors and cosmology to `SNTheory.summary()`.
+`Sazerac.sample()` runs `pm.sample` (default `nuts_sampler="nutpie"`), always stores the pointwise log-likelihood, writes `json.dumps(model_to_spec(...))` to `idata.attrs["sazerac_spec"]`, and warns (`diagnostics.ConvergenceWarning`) when `diagnostics.check_convergence` (max rank R-hat <= 1.01, min bulk ESS >= 400, no divergences) fails. A NaN R-hat or ESS fails the check unless that variable's draws are exactly constant; missing `sample_stats["diverging"]` raises `ValueError`. `summary()` adds parameter priors and cosmology to `SNTheory.summary()`.
 
 Current limitations that matter when editing:
 
 - Single population only: `theory.populations` raises `NotImplementedError` (design build step 4). Populations must return `GaussianForm`.
-- A standardization with no closed form (`Quadratic`) or more than one `BrokenLinear` latent raises `NotImplementedError` until Task 7b adds quadrature.
+- A standardization with no closed form (`Quadratic`) or more than one `BrokenLinear` latent raises `NotImplementedError` until numerical quadrature lands (plan Task 7b).
 - `"obs"` has no `random`, so prior and posterior predictive sampling are not available yet. `build_model`'s `name` is a label only (a PyMC model name would prefix every variable).
 - The CLI (`__main__.py`) has no `main` yet; `test_main.py` is `xfail` until design build step 8.
 
 ## Known Breakage
 
-PyTensor is locked at >= 3.3.4 (3.3.8) because earlier releases pass `-ld64` to Apple clang 21, which no longer accepts it, so C compilation (and `model.initial_point()`) fails on macOS 27.
+`pyproject.toml` sets a floor `pytensor>=3.3.4` (locked at 3.3.8): PyTensor 3.3.0 to 3.3.3 pass `-ld64` to Apple clang 21, which rejects it, so C compilation (and `model.initial_point()`, `pm.sample`) crashes on macOS.
 
 ## Docs
 

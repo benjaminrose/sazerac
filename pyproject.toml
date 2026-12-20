@@ -25,6 +25,7 @@ dependencies = [
     "nutpie>=0.16.11",
     "pandas>=3.0.5",
     "pymc>=6.0",
+    "pytensor>=3.3.4",
 ]
 
 [project.urls]

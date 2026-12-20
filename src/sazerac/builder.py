@@ -30,7 +30,10 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-_QUADRATURE = "Task 7b (quadrature)"
+_TWO_BROKEN = (
+    "More than one broken-linear standardization is not supported yet "
+    "(numerical quadrature)"
+)
 
 
 @dataclass(frozen=True)
@@ -58,9 +61,7 @@ def _components(
     theory: SNTheory,
 ) -> dict[str, tuple[Population, Standardization | None]]:
     if theory.populations:
-        raise NotImplementedError(
-            "Multiple populations are not supported yet (design build step 4)"
-        )
+        raise NotImplementedError("Multiple populations are not supported yet")
     resolved = theory.resolved()["all"]
     out: dict[str, tuple[Population, Standardization | None]] = {}
     for obs in theory.standardized_observables():
@@ -116,9 +117,7 @@ def marginal_logp(
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
     ]
     if len(broken) > 1:
-        raise NotImplementedError(
-            f"More than one broken-linear latent per SN needs {_QUADRATURE}"
-        )
+        raise NotImplementedError(_TWO_BROKEN)
 
     # Marginalize every linear latent: o | (broken latent) ~ N(alpha + ..., sigma_r).
     alpha0 = offset
@@ -183,6 +182,8 @@ def build_model(
 ) -> pm.Model:
     """Build a single-population model with closed-form per-SN marginal likelihoods.
 
+    The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
+    the full per-SN marginal over all observables (stored as data ``"observations"``).
     ``name`` labels the analysis; it is not used as a PyMC name prefix.
     """
     observables = check_observables(data, theory)
@@ -193,6 +194,7 @@ def build_model(
 
     coords = {"sn": np.arange(data.n_sn), "observable": list(observables)}
     with pm.Model(coords=coords) as model:
+        pm.Data("observations", values, dims=("sn", "observable"))
         params = {
             n: p.to_pymc(n) for n, p in parameter_priors(theory, cosmology).items()
         }
@@ -215,14 +217,13 @@ def build_model(
                 shift = std.marginal_form(**own(obs, std))
             if shift is None:
                 raise NotImplementedError(
-                    f"Standardization {type(std).__name__} of {obs!r} has no closed "
-                    f"form; numerical marginalization is {_QUADRATURE}"
+                    f"Standardization {type(std).__name__} of {obs!r}: nonlinear "
+                    "standardizations without a closed-form marginal are not "
+                    "supported yet (numerical quadrature)"
                 )
             n_broken += isinstance(shift, BrokenLinearShift)
             if n_broken > 1:
-                raise NotImplementedError(
-                    f"More than one broken-linear latent per SN needs {_QUADRATURE}"
-                )
+                raise NotImplementedError(_TWO_BROKEN)
             latents.append(Latent(form.mean, form.sigma, shift))
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}

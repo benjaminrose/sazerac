@@ -14,7 +14,11 @@ from scipy import integrate, stats
 from synthetic import TRUTH, make_single_population
 
 from sazerac import FlatLambdaCDM, Sazerac, SNData, SNPopulation, SNTheory
-from sazerac.diagnostics import ConvergenceReport, check_convergence
+from sazerac.diagnostics import (
+    ConvergenceReport,
+    ConvergenceWarning,
+    check_convergence,
+)
 from sazerac.populations import Normal
 from sazerac.spec import model_from_spec, model_to_spec
 from sazerac.standardizations import BrokenLinear, Linear, Quadratic
@@ -163,6 +167,38 @@ def test_marginal_logp_matches_scipy():
     np.testing.assert_allclose(got, linear_reference(data), rtol=0, atol=1e-8)
 
 
+def test_linear_logp_matches_direct_double_integral():
+    # Independent of the A diag(sigma^2) A^T formula: integrate the latents directly.
+    data = make_single_population(3, seed=9)
+    s = Sazerac(data, tripp(), FlatLambdaCDM())
+    got = obs_logp(s.model, free_values())
+    t = TRUTH
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value
+    i = 0
+    o = data.values[i]
+    cov = data.covariance[i].copy()
+    cov[0, 0] += t["sigma_int"] ** 2
+    mvn = stats.multivariate_normal(np.zeros(3), cov)
+    pop_x1 = stats.norm(t["x1_mu"], t["x1_sigma"])
+    pop_c = stats.norm(t["c_mu"], t["c_sigma"])
+
+    def integrand(u_c: float, u_x1: float) -> float:
+        m = mu[i] + t["M_B"] + t["x1_slope"] * u_x1 + t["c_slope"] * u_c
+        resid = o - np.array([m, u_x1, u_c])
+        return float(mvn.pdf(resid) * pop_x1.pdf(u_x1) * pop_c.pdf(u_c))
+
+    val, _ = integrate.dblquad(
+        integrand,
+        o[1] - 2.0,
+        o[1] + 2.0,
+        o[2] - 0.4,
+        o[2] + 0.4,
+        epsabs=0.0,
+        epsrel=1e-11,
+    )
+    assert got[i] == pytest.approx(np.log(val), abs=1e-8)
+
+
 def test_data_observable_order_and_extras_do_not_matter():
     data = make_single_population(15, seed=4)
     order = [2, 0, 1]
@@ -223,20 +259,20 @@ def test_magnitude_only_theory():
 
 def test_unsupported_theories_raise():
     data = make_single_population(10, seed=0)
-    with pytest.raises(NotImplementedError, match="step 4"):
+    with pytest.raises(NotImplementedError, match="Multiple populations"):
         Sazerac(
             data,
             SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
             FlatLambdaCDM(),
         )
     quad = SNTheory(distributions={"x1": Normal()}, slopes={"x1": Quadratic()})
-    with pytest.raises(NotImplementedError, match="7b"):
+    with pytest.raises(NotImplementedError, match="closed-form marginal"):
         Sazerac(data, quad, FlatLambdaCDM())
     two = SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": BrokenLinear(), "c": BrokenLinear()},
     )
-    with pytest.raises(NotImplementedError, match="7b"):
+    with pytest.raises(NotImplementedError, match="More than one broken-linear"):
         Sazerac(data, two, FlatLambdaCDM())
 
 
@@ -271,16 +307,50 @@ def test_check_convergence_ok_and_failures():
     assert report.n_divergent == 3 and not report.ok
 
 
+def test_check_convergence_nan_fails_but_constant_is_exempt():
+    rng = np.random.default_rng(1)
+    no_div = np.zeros((4, 1000), bool)
+    ok_draws = rng.normal(size=(4, 1000))
+    nan_draws = rng.normal(size=(4, 1000))
+    nan_draws[1, 5] = np.nan
+    report = check_convergence(_idata({"a": ok_draws, "b": nan_draws}, no_div))
+    assert not report.ok
+    assert report.max_rhat == np.inf and report.min_ess_bulk == 0.0
+
+    constant = np.full((4, 1000), 2.5)
+    report = check_convergence(_idata({"a": ok_draws, "k": constant}, no_div))
+    assert report.ok and np.isfinite(report.max_rhat)
+
+
+def test_check_convergence_requires_diverging():
+    rng = np.random.default_rng(2)
+    idata = from_dict(
+        {
+            "posterior": {"a": rng.normal(size=(4, 1000))},
+            "sample_stats": {"lp": rng.normal(size=(4, 1000))},
+        }
+    )
+    with pytest.raises(ValueError, match="diverging"):
+        check_convergence(idata)
+    with pytest.raises(ValueError, match="diverging"):
+        check_convergence(from_dict({"posterior": {"a": rng.normal(size=(4, 100))}}))
+
+
 def test_sample_stores_loglik_and_spec_and_warns():
     s = Sazerac(make_single_population(10, seed=8), tripp(), FlatLambdaCDM())
-    with pytest.warns(UserWarning, match="convergence"):
+    with pytest.warns(ConvergenceWarning, match="convergence"):
         idata = s.sample(draws=20, tune=20, chains=2, random_seed=1)
     assert idata.log_likelihood["obs"].dims == ("chain", "draw", "sn")
     assert idata.log_likelihood["obs"].shape == (2, 20, 10)
+    stored = idata.constant_data["observations"]
+    assert stored.dims == ("sn", "observable")
+    np.testing.assert_array_equal(stored.values, s.data.values)
     theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
     assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
 
 
+# Short chains can exceed R-hat 1.01; recovery is what this test checks.
+@pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
 @pytest.mark.slow
 def test_recovers_truth():
     s = Sazerac(make_single_population(500, seed=2), tripp(), FlatLambdaCDM())

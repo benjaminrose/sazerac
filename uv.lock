@@ -2146,6 +2146,7 @@ dependencies = [
     { name = "nutpie" },
     { name = "pandas" },
     { name = "pymc" },
+    { name = "pytensor" },
 ]
 
 [package.optional-dependencies]
@@ -2182,6 +2183,7 @@ requires-dist = [
     { name = "nutpie", specifier = ">=0.16.11" },
     { name = "pandas", specifier = ">=3.0.5" },
     { name = "pymc", specifier = ">=6.0" },
+    { name = "pytensor", specifier = ">=3.3.4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.5" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.1.1" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6.1" },

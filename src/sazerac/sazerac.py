@@ -9,7 +9,7 @@ from typing import Any
 import pymc as pm
 import xarray
 
-from sazerac.builder import build_model, check_observables, parameter_priors
+from sazerac.builder import build_model, parameter_priors
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.sndata import SNData
@@ -29,7 +29,6 @@ class Sazerac:
         cosmology: Cosmology,
         name: str = "sazerac",
     ) -> None:
-        check_observables(data, theory)
         self.data = data
         self.theory = theory
         self.cosmology = cosmology
@@ -45,9 +44,13 @@ class Sazerac:
         random_seed: int | None = None,
         **kwargs: Any,
     ) -> xarray.DataTree:
-        """Sample the posterior, storing the pointwise log-likelihood and model spec."""
+        """Sample the posterior, storing the pointwise log-likelihood and model spec.
+
+        The log-likelihood is always stored (overriding ``idata_kwargs``); each "obs"
+        term is the full per-SN marginal, though its observed value is the m_B column.
+        """
         idata_kwargs = dict(kwargs.pop("idata_kwargs", None) or {})
-        idata_kwargs["log_likelihood"] = True
+        idata_kwargs.pop("log_likelihood", None)  # computed below instead
         idata = pm.sample(
             draws=draws,
             tune=tune,
@@ -57,6 +60,9 @@ class Sazerac:
             model=self.model,
             idata_kwargs=idata_kwargs,
             **kwargs,
+        )
+        pm.compute_log_likelihood(
+            idata, var_names=["obs"], model=self.model, progressbar=False
         )
         idata.attrs["sazerac_spec"] = json.dumps(
             model_to_spec(self.theory, self.cosmology)
