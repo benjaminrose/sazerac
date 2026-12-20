@@ -27,6 +27,10 @@ make docs                                             # Sphinx build with warnin
 
 Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root. Ruff (E, F, I, B, UP; line length 88), mypy (python 3.12 floor, `src`) and pytest are configured in `pyproject.toml`.
 
+## CI
+
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Job `check` is a Python 3.12/3.13/3.14 matrix running `make check PYTEST_ARGS='-m "not slow"'`. Job `package` runs `uv build` and `scripts/smoke_test.py` against the wheel and the sdist. Actions are pinned by commit SHA. `.github/CODEOWNERS` assigns every file to the owner. `make check` also lints `scripts/`.
+
 ## Architecture
 
 Three input objects are combined by `Sazerac` into a single `pymc.Model`:
