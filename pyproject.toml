@@ -33,7 +33,7 @@ Issues = "https://github.com/benjaminrose/sazerac/issues"
 Documentation = "https://sazerac.readthedocs.io"
 
 # [project.scripts]
-# example-pkg = "scope:main"
+# sazerac = "sazerac.__main__:main"
 
 [project.optional-dependencies]
 jax = [
@@ -46,6 +46,7 @@ dev = [
     "pytest-cov>=6.1.1",
     "pytest-xdist>=3.6.1",
     "ruff>=0.17.8",
+    "scipy>=1.18.0",
 ]
 docs = [
     "furo>=2024.8.6",
@@ -68,7 +69,6 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.mypy]
 python_version = "3.12"
 files = ["src"]
-exclude = ["src/sazerac/sazerac\\.py"]  # old combiner; removed in Task 7a
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
