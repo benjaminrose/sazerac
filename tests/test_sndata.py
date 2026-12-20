@@ -1,8 +1,8 @@
 """Test cases for the sndata module."""
 
+import pytest
 from astropy.table import Table
 from pandas import DataFrame
-import pytest
 
 from sazerac import SNData
 

@@ -2,7 +2,7 @@
 
 import pytest
 
-from sazerac import FlatLambdaCDM, LambdaCDM, wCDM, w0waCDM
+from sazerac import FlatLambdaCDM, LambdaCDM, w0waCDM, wCDM
 
 
 def test_subclasses_existance():

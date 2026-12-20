@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from astropy import cosmology
 
-
 __all__ = ["Cosmology", "FlatLambdaCDM", "LambdaCDM", "wCDM", "w0waCDM"]
 
 
