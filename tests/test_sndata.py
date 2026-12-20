@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from astropy.table import Table
-from pandas import DataFrame, read_csv
+from pandas import read_csv
 
 from sazerac import SNData
 
@@ -52,7 +52,7 @@ def test_bad_error_value_raises(bad):
 def test_non_positive_definite_raises():
     t = Table.read(CSV)
     t["cov_x1_c"] = [1.0, 0.0, 0.0]
-    with pytest.raises(ValueError, match="0"):
+    with pytest.raises(ValueError, match="positive.definite.*index 0"):
         SNData.from_table(t, OBS, errors=ERR, covariances={("x1", "c"): "cov_x1_c"})
 
 
@@ -69,7 +69,7 @@ def test_direct_covariance_validation():
 
 
 def test_missing_error_for_observable_raises():
-    with pytest.raises(ValueError, match="c"):
+    with pytest.raises(ValueError, match=r"No error column.*\['c'\]"):
         SNData.from_table(CSV, OBS, errors={"m_B": "m_B_err", "x1": "x1_err"})
 
 
@@ -111,7 +111,6 @@ def test_accepts_dataframe_and_dict():
         np.testing.assert_allclose(d.values, ref.values)
         np.testing.assert_allclose(d.covariance, ref.covariance)
         np.testing.assert_allclose(d.z, ref.z)
-    assert isinstance(df, DataFrame)
 
 
 def test_input_table_is_copied():
@@ -141,3 +140,41 @@ def test_save_roundtrip(tmp_path):
     np.testing.assert_allclose(d2.values, d.values)
     np.testing.assert_allclose(d2.covariance, d.covariance)
     np.testing.assert_allclose(d2.z, d.z)
+
+
+def test_caller_mutation_has_no_effect():
+    t = Table.read(CSV)
+    cov = np.tile(np.eye(3) * 0.01, (3, 1, 1))
+    d = SNData(t, OBS, cov)
+    cov[0, 0, 0] = 99.0
+    t["x1"][0] = 99.0
+    assert d.covariance[0, 0, 0] == pytest.approx(0.01)
+    assert d.table["x1"][0] == pytest.approx(1.0)
+    d.table["x1"][0] = -5.0
+    assert d.table["x1"][0] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("name", ["values", "covariance", "z", "survey_labels"])
+def test_arrays_are_read_only(name):
+    d = SNData.from_table(CSV, OBS, errors=ERR)
+    arr = getattr(d, name)
+    with pytest.raises(ValueError, match="read-only"):
+        arr[0] = arr[1]
+
+
+def test_numerically_rotated_covariance_accepted():
+    rng = np.random.default_rng(1)
+    t = Table.read(CSV)
+    cov = np.empty((3, 3, 3))
+    for i in range(3):
+        p, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        cov[i] = p @ np.diag([1e-2, 4e-4, 1e-6]) @ p.T
+    d = SNData(t, OBS, cov)
+    assert d.covariance.shape == (3, 3, 3)
+
+
+def test_masked_survey_raises():
+    t = Table.read(CSV)
+    t["survey"] = np.ma.masked_array(["A", "B", "C"], mask=[False, True, False])
+    with pytest.raises(ValueError, match="survey.*1"):
+        SNData.from_table(t, OBS, errors=ERR, survey="survey")

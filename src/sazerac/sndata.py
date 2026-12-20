@@ -34,21 +34,23 @@ def _check_finite(table: Table, name: str) -> np.ndarray:
     return arr
 
 
-def _check_covariance(cov: np.ndarray, n_sn: int, k: int) -> None:
+def _check_covariance(cov: np.ndarray, n_sn: int, k: int) -> np.ndarray:
     if cov.shape != (n_sn, k, k):
         raise ValueError(f"covariance has shape {cov.shape}, expected {(n_sn, k, k)}")
     bad = np.flatnonzero(~np.isfinite(cov).all(axis=(1, 2)))
     if bad.size:
         raise ValueError(f"covariance has NaN or inf at SN index {bad[0]}")
-    asym = np.flatnonzero(
-        ~np.isclose(cov, cov.transpose(0, 2, 1), rtol=0, atol=1e-14).all(axis=(1, 2))
-    )
+    scale = np.abs(cov).max(axis=(1, 2))
+    dev = np.abs(cov - cov.transpose(0, 2, 1)).max(axis=(1, 2))
+    asym = np.flatnonzero(dev > 1e-10 * scale)
     if asym.size:
         raise ValueError(f"covariance is not symmetric at SN index {asym[0]}")
+    cov = 0.5 * (cov + cov.transpose(0, 2, 1))
     eig_min = np.linalg.eigvalsh(cov).min(axis=1)
     notpd = np.flatnonzero(eig_min <= 0)
     if notpd.size:
         raise ValueError(f"covariance is not positive definite at SN index {notpd[0]}")
+    return cov
 
 
 class SNData:
@@ -83,12 +85,19 @@ class SNData:
                     f"Column '{survey}' not found; "
                     f"available columns: {list(table.colnames)}"
                 )
-            self._survey = np.asarray(table[survey]).astype(str)
-        cov = np.asarray(covariance, dtype=float)
-        _check_covariance(cov, n_sn, len(obs))
-        self._covariance = cov
+            col = table[survey]
+            masked = np.flatnonzero(np.ma.getmaskarray(col))
+            if masked.size:
+                raise ValueError(
+                    f"Survey column '{survey}' is masked at SN index {masked[0]}"
+                )
+            self._survey = np.asarray(col).astype(str)
+        cov = np.array(covariance, dtype=float, copy=True)
+        self._covariance = _check_covariance(cov, n_sn, len(obs))
         self._observables = obs
-        self._table = table
+        self._table = Table(table, copy=True)
+        for arr in (self._values, self._z, self._survey, self._covariance):
+            arr.flags.writeable = False
         self._redshift = redshift
 
     @classmethod
@@ -186,8 +195,8 @@ class SNData:
 
     @property
     def table(self) -> Table:
-        """The underlying input table."""
-        return self._table
+        """A copy of the input table."""
+        return Table(self._table, copy=True)
 
     def save(self, path: str | Path, **kwargs: Any) -> None:
         """Write the input table with `astropy.table.Table.write`."""
