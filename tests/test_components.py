@@ -193,3 +193,40 @@ def test_name_keyword_registers_under_alias():
             return None
 
     assert "Alias" in components.registered("standardization")
+
+
+@pytest.mark.parametrize("bad", [":X", "sazerac.nope:X", "sazerac.populations:Nope"])
+def test_malformed_import_paths_raise_naming_path(bad):
+    with pytest.raises(ValueError, match=bad):
+        components.from_spec("population", {"type": bad, "priors": {}})
+
+
+def test_non_string_type_raises():
+    with pytest.raises(ValueError, match="42"):
+        components.from_spec("population", {"type": 42, "priors": {}})
+
+
+def test_module_raising_on_import_is_value_error(tmp_path, monkeypatch):
+    (tmp_path / "badpkg.py").write_text("raise RuntimeError('boom')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "badpkg", raising=False)
+    with pytest.raises(ValueError, match="badpkg:X"):
+        components.from_spec("population", {"type": "badpkg:X", "priors": {}})
+
+
+def test_abstract_base_by_import_path_raises():
+    path = "sazerac.standardizations:Standardization"
+    with pytest.raises(ValueError, match=path):
+        components.from_spec("standardization", {"type": path, "priors": {}})
+
+
+def test_user_subclass_of_builtin_roundtrips(tmp_path, monkeypatch):
+    (tmp_path / "userpkg.py").write_text(
+        "from sazerac.populations import Normal\nclass MyNormal(Normal):\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    c = components.from_spec("population", {"type": "userpkg:MyNormal", "priors": {}})
+    spec = c.to_spec()
+    assert spec["type"] == "userpkg:MyNormal"
+    assert components.from_spec("population", spec).to_spec() == spec
+    assert "MyNormal" in components.registered("population")

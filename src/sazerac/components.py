@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 from abc import ABC
 from collections.abc import Mapping
 from typing import Any, ClassVar
@@ -40,11 +41,13 @@ class Component(ABC):
     params: ClassVar[dict[str, Prior]] = {}
     settings_keys: ClassVar[tuple[str, ...]] = ()
     _name: ClassVar[str]
+    _abstract: ClassVar[bool] = True
 
     def __init_subclass__(
         cls, *, name: str | None = None, abstract: bool = False, **kwargs: Any
     ) -> None:
         super().__init_subclass__(**kwargs)
+        cls._abstract = abstract
         if abstract or getattr(cls, "kind", None) is None:
             return
         cls._name = name or cls.__name__
@@ -104,14 +107,16 @@ def _import_component(kind: str, path: str) -> type[Component]:
         obj: Any = importlib.import_module(module_name)
         for part in attr.split("."):
             obj = getattr(obj, part)
-    except (ImportError, AttributeError) as exc:
-        raise ValueError(f"Cannot import component {path!r}: {exc}") from exc
+    except Exception as exc:
+        raise ValueError(f"Cannot import component {path!r}: {exc!r}") from exc
     if not (
         isinstance(obj, type)
         and issubclass(obj, Component)
         and getattr(obj, "kind", None) == kind
     ):
         raise ValueError(f"{path!r} is not a {kind} Component subclass")
+    if obj._abstract or inspect.isabstract(obj):
+        raise ValueError(f"{path!r} is abstract and cannot be instantiated")
     return obj
 
 
@@ -120,6 +125,8 @@ def from_spec(kind: str, spec: Mapping[str, Any]) -> Component:
     if "type" not in spec:
         raise ValueError(f"{kind} spec is missing 'type'")
     type_name = spec["type"]
+    if not isinstance(type_name, str):
+        raise ValueError(f"{kind} spec 'type' must be a string, got {type_name!r}")
     if ":" in type_name:
         cls = _import_component(kind, type_name)
     elif (kind, type_name) in _REGISTRY:
