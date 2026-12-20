@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
+- README rewritten as user-facing documentation.
+- Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
+
+### Changed
+
+- Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.

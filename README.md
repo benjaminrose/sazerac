@@ -8,7 +8,7 @@ Pre-alpha. The API is changing and nothing is released yet.
 
 ## Install
 
-Sazerac requires Python 3.13 or newer and uses [uv](https://docs.astral.sh/uv/).
+Sazerac requires Python 3.12 or newer and uses [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/benjaminrose/sazerac.git

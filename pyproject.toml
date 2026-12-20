@@ -1,22 +1,45 @@
 [project]
-name = "Sazerac"
+name = "sazerac"
 version = "0.1.0"
-description = "Add your description here"
+description = "Bayesian Type Ia supernova cosmology, built on PyMC and AstroPy."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Benjamin Rose"}]
+keywords = ["supernova", "cosmology", "bayesian", "pymc", "astronomy"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Astronomy",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
 dependencies = [
+    "arviz>=1.1",
     "astropy>=7.1.0",
     "click>=8.2.0",
-    "pymc>=5.22.0",
     "matplotlib",
-    "pandas>=3.0.5",
     "nutpie>=0.16.11",
+    "pandas>=3.0.5",
+    "pymc>=6.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/benjaminrose/sazerac"
+Issues = "https://github.com/benjaminrose/sazerac/issues"
+Documentation = "https://sazerac.readthedocs.io"
 
 # [project.scripts]
 # example-pkg = "scope:main"
 
 [project.optional-dependencies]
+jax = [
+    "blackjax",
+    "numpyro",
+]
 dev = [
     "mypy>=2.5.0",
     "pytest>=8.3.5",
@@ -32,7 +55,7 @@ docs = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.ruff]
