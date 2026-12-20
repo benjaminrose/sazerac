@@ -1,6 +1,6 @@
-# Sazerac
-
-Bayesian Type Ia supernova cosmology built on PyMC and AstroPy. Sazerac is pre-alpha; see the [command-line reference] and the API reference.
+```{include} ../README.md
+:end-before: <!-- github-only -->
+```
 
 [license]: license
 [contributor guide]: contributing
