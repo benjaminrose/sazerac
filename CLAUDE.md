@@ -57,7 +57,7 @@ To add a nonlinear standardization: subclass `Standardization`, declare `params`
 Current limitations that matter when editing:
 
 - Single population only: `theory.populations` raises `NotImplementedError` (design build step 4). Populations must return `GaussianForm`.
-- Quadrature cost grows as `n_quadrature ** Q` per SN for Q numerically integrated latents (32 nodes: 1024 for two). A second `BrokenLinear` latent goes through quadrature, whose kink limits accuracy to about 1e-3 in logp (measured 1.5e-4 at 32 nodes). Bimodal integrands converge slowly: Quadratic x1 with curvature 0.1 and x1 error 2.0 needs about 48 nodes for 1e-6 (3.9e-5 at 32).
+- Quadrature cost grows as `n_quadrature ** Q` per SN for Q numerically integrated latents (32 nodes: 1024 for two). A second `BrokenLinear` latent goes through quadrature, whose kink limits accuracy to a few 1e-3 in logp: `test_second_broken_linear_matches_reference` measures 6.8e-4 at 32 nodes with the default c error and 2.8e-3 with c error 0.3, asserting 1e-3 and 5e-3 (table in `tests/test_quadrature.py`'s docstring). Bimodal integrands converge slowly: Quadratic x1 with curvature 0.1 and x1 error 2.0 needs about 48 nodes for 1e-6 (3.9e-5 at 32).
 - `"obs"` has no `random`, so prior and posterior predictive sampling are not available yet. `build_model`'s `name` is a label only (a PyMC model name would prefix every variable).
 - The CLI (`__main__.py`) has no `main` yet; `test_main.py` is `xfail` until design build step 8.
 

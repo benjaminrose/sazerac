@@ -291,8 +291,8 @@ def marginal_logp(
 
     ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
-    A second broken-linear latent is accurate only to about 1e-3 in logp because of its
-    kink (measured 1.5e-4 at 32 nodes).
+    A second broken-linear latent is accurate only to a few 1e-3 in logp because of its
+    kink (tested: 6.8e-4 at 32 nodes, 2.8e-3 when that latent is poorly measured).
     """
     broken = [
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
