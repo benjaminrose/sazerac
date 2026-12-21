@@ -1,6 +1,10 @@
 # Sazerac
 
-Sazerac lets you describe a Type Ia supernova cosmology analysis in astrophysical terms (data, SN theory, cosmology) and compiles it into a hierarchical Bayesian model in PyMC. It handles latent true values, standardization and cosmology sampling (population mixtures are planned), so a variant of an analysis is a small change to a declaration, not a rewrite of the model.
+[![Documentation Status](https://readthedocs.org/projects/sazerac/badge/?version=latest)](https://sazerac.readthedocs.io/en/latest/)
+
+Sazerac lets you describe a Type Ia supernova cosmology analysis in astrophysical terms (data, SN theory, cosmology) and compiles it into a hierarchical Bayesian model in PyMC. It handles latent true values, population mixtures, standardization and cosmology sampling, so a variant of an analysis is a small change to a declaration, not a rewrite of the model.
+
+Documentation: <https://sazerac.readthedocs.io>
 
 ## Status
 
@@ -18,11 +22,13 @@ uv sync --extra dev
 
 ## Development
 
-Run the format check, lint, type check, tests and docs build with:
+Run the spelling check, format check, lint, type check, tests and docs build with:
 
 ```bash
 make check
 ```
+
+Run `pre-commit install` once per clone to check spelling on each commit. See CONTRIBUTING.md for details.
 
 ## License
 

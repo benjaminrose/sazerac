@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
 
-The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`.
+The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`. New future-work requests and deferred items go in GitHub issues (benjaminrose/sazerac), not in planning files.
 
 ## Commands
 
@@ -20,7 +20,8 @@ uv run pytest -m "not slow"                           # skip sampling tests (mar
 uv run pytest --cov=src --cov-report term-missing     # coverage
 uv run pytest -n 4                                    # parallel (pytest-xdist)
 uv run ruff format src tests scripts benchmarks && uv run ruff check src tests scripts benchmarks && uv run mypy
-make check                                            # format check, ruff, mypy, pytest, docs build
+make spell                                            # codespell (config in pyproject.toml; pre-commit hook in .pre-commit-config.yaml)
+make check                                            # codespell, format check, ruff, mypy, pytest, docs build
 make check PYTEST_ARGS='-m "not slow"'                # same, without slow tests
 make docs                                             # Sphinx build with warnings as errors
 uv run python benchmarks/single_population.py [--quick]   # Roman-scale benchmark (15,000 SNe; --quick is a 1,000-SN smoke test); record full-run numbers in benchmarks/RESULTS.md
@@ -67,7 +68,7 @@ Current limitations that matter when editing:
 
 ## Docs
 
-`docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra). `make docs` builds with `-W`, so any warning fails.
+`docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra) and publishes to https://sazerac.readthedocs.io, with a preview build on each pull request. `make docs` builds with `-W`, so any warning fails.
 
 ## Packaging
 

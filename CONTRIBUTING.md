@@ -1,113 +1,71 @@
 # Contributor Guide
 
-Thank you for your interest in improving this project.
-This project is open-source under the [MIT license] and
-welcomes contributions in the form of bug reports, feature requests, and pull requests.
+Thank you for your interest in improving Sazerac. The project is open source under the [MIT license] and welcomes bug reports, feature requests and pull requests.
 
-Here is a list of important resources for contributors:
-
-- [Source Code]
+- [Source code]
 - [Documentation]
-- [Issue Tracker]
-- [Code of Conduct]
+- [Issue tracker]
+- [Code of conduct]
 
 [MIT license]: https://opensource.org/licenses/mit
-[source code]: https://github.com/benjaminrose/scope
-[documentation]: https://scope.readthedocs.io/
-[issue tracker]: https://github.com/benjaminrose/scope/issues
+[source code]: https://github.com/benjaminrose/sazerac
+[documentation]: https://sazerac.readthedocs.io/
+[issue tracker]: https://github.com/benjaminrose/sazerac/issues
 
-## How to report a bug
+## Reporting a bug
 
-Report bugs on the [Issue Tracker].
+Report bugs on the [issue tracker]. Include:
 
-When filing an issue, make sure to answer these questions:
+- your operating system and Python version;
+- the Sazerac version;
+- what you did, what you expected and what happened instead.
 
-- Which operating system and Python version are you using?
-- Which version of this project are you using?
-- What did you do?
-- What did you expect to see?
-- What did you see instead?
+A minimal script or test case that reproduces the problem is the fastest way to get it fixed.
 
-The best way to get your bug fixed is to provide a test case,
-and/or steps to reproduce the issue.
+## Requesting a feature
 
-## How to request a feature
+Request features on the [issue tracker]. Please open an issue before starting work on a larger change, so the approach can be discussed first.
 
-Request features on the [Issue Tracker].
+## Setting up a development environment
 
-## How to set up your development environment
-
-You need Python 3.7+ and the following tools:
-
-- [uv]
-- [Nox]
-
-Install the package with development requirements:
+You need Python 3.12 or newer and [uv]. Then:
 
 ```console
-$ tbd
+$ git clone https://github.com/benjaminrose/sazerac.git
+$ cd sazerac
+$ uv sync --extra dev --extra docs
+$ pre-commit install
 ```
 
-You can now run an interactive Python session,
-or the command-line interface:
-
-```console
-$ tbd
-```
+`pre-commit install` adds a Git hook that runs [codespell] on the files in each commit. Install [pre-commit] itself with `uv tool install pre-commit` if you don't have it.
 
 [uv]: https://docs.astral.sh/uv/
-[nox]: https://nox.thea.codes/
+[codespell]: https://github.com/codespell-project/codespell
+[pre-commit]: https://pre-commit.com/
 
-## How to test the project
+## Testing
 
-TBD
-
-<!-- Run the full test suite:
-
-```console
-$ nox
-```
-
-List the available Nox sessions:
+Run the spelling check, format check, lint, type check, tests and docs build with:
 
 ```console
-$ nox --list-sessions
+$ make check
 ```
 
-You can also run a specific Nox session.
-For example, invoke the unit test suite like this:
+Skip the slow sampling tests with `make check PYTEST_ARGS='-m "not slow"'`. Tests use [pytest] and live in `tests/`.
 
-```console
-$ nox --session=tests
-```
+[pytest]: https://docs.pytest.org/
 
-Unit tests are located in the _tests_ directory,
-and are written using the [pytest] testing framework.
+## Submitting changes
 
-[pytest]: https://pytest.readthedocs.io/ -->
+Open a [pull request] into `main`. Each pull request should hold one change and:
 
-## How to submit changes
+- pass `make check` without errors or warnings;
+- include tests for new behavior;
+- update the documentation and add a line under `## [Unreleased]` in `CHANGELOG.md`.
 
-Open a [pull request] to submit changes to this project.
+Early drafts are welcome.
 
-Your pull request needs to meet the following guidelines for acceptance:
-
-- The Nox test suite must pass without errors and warnings.
-- Include unit tests. This project maintains 100% code coverage.
-- If your changes add functionality, update the documentation accordingly.
-
-Feel free to submit early, though—we can always iterate on this.
-
-To run linting and code formatting checks before committing your change, you can install pre-commit as a Git hook by running the following command:
-
-```console
-$ nox --session=pre-commit -- install
-```
-
-It is recommended to open an issue before starting work on anything.
-This will allow a chance to talk it over with the owners and validate your approach.
-
-[pull request]: https://github.com/{{cookiecutter.github_user}}/{{cookiecutter.project_name}}/pulls
+[pull request]: https://github.com/benjaminrose/sazerac/pulls
 
 <!-- github-only -->
 
