@@ -16,8 +16,8 @@ docs:## Build API docs (warnings are errors)
 	uv run --extra docs sphinx-build -W -b html docs docs/_build
 
 check:## Run format check, lint, mypy, tests and docs build
-	uv run ruff format --check src tests scripts
-	uv run ruff check src tests scripts
+	uv run ruff format --check src tests scripts benchmarks
+	uv run ruff check src tests scripts benchmarks
 	uv run mypy
 	uv run pytest $(PYTEST_ARGS)
 	$(MAKE) docs

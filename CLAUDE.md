@@ -23,6 +23,7 @@ uv run ruff format src tests && uv run ruff check src tests && uv run mypy
 make check                                            # format check, ruff, mypy, pytest, docs build
 make check PYTEST_ARGS='-m "not slow"'                # same, without slow tests
 make docs                                             # Sphinx build with warnings as errors
+uv run python benchmarks/single_population.py [--quick]   # Roman-scale benchmark (15,000 SNe; --quick is a 1,000-SN smoke test); record full-run numbers in benchmarks/RESULTS.md
 ```
 
 Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root. `tests/synthetic.py` (imported as `from synthetic import ...`, since pytest puts `tests/` on `sys.path`) holds `TRUTH` and `make_single_population(n_sn, seed, truth=TRUTH, x1_shift=None)`, which draws a Tripp dataset (or one with x1 shifted by a given `Standardization`, params `x1_<param>` from `truth`) using AstroPy distances independent of the code under test. `tests/test_quadrature.py` imports `obs_logp` and `to_point` from `test_sazerac`. Ruff (E, F, I, B, UP; line length 88), mypy (python 3.12 floor, `src`) and pytest are configured in `pyproject.toml`.
