@@ -14,6 +14,16 @@
 
 All three theories are fitted to data drawn with linear truth, so the BrokenLinear break and slopes are weakly identified and its sampling time reflects that misspecification; it is not representative. The BrokenLinear row did not converge under the project criteria (R-hat <= 1.01, bulk ESS >= 400): R-hat 1.026, ESS 197, 32 divergences. The mean `n_steps` column is absent for this run (the script prints it for future runs).
 
+### BrokenLinear on broken-linear truth
+
+Data drawn with a real x1 break (`--theory broken_linear_truth`, own process so peak RSS is attributable), fitted with the same BrokenLinear (fitted break) / Linear theory. Truth: slope_low -0.20, slope_high -0.05, break_point 0.0 (the x1 mean), other values as `TRUTH`. Same data seed, sampler settings and sampling seed.
+
+| Compile (s) | logp+grad (ms) | Sample wall (s) | Max R-hat | Min bulk ESS | Divergences | Mean n_steps | Mean depth | Peak RSS (GB) |
+|---|---|---|---|---|---|---|---|---|
+| 7.5 | 32.6 | 397.9 | 1.008 | 611 | 0 | 9.5 | 3.1 | 1.09 |
+
+Medians: slope_low -0.198, slope_high -0.050, break_point 0.013 (truth 0.0); M_B -19.299, Om0 0.300. It passes `check_convergence` (R-hat <= 1.01, bulk ESS >= 400, no divergences). With an identified break the fit is about 1.9x faster than the linear-truth BrokenLinear row above (755 s, not converged), consistent with that row's cost coming from the unidentified break rather than from the model itself. This is one seed, so treat the ratio as indicative.
+
 Compile is model build plus the first compile and call of logp-and-gradient. The logp+grad time is the mean of 200 calls at points jittered by 1e-3 about the initial point. Sample wall time includes model build and SNData validation inside `Sazerac`, nutpie's own compile, sampling and the log-likelihood and convergence computation. Peak RSS is the cumulative process maximum of one run over all theories, so rows 2 and 3 are not attributable to their theory (use `--theory` to run each separately). Posterior medians of M_B, Om0, x1_slope and c_slope matched truth to within about 0.01 (c_slope 2.992 vs 3.0) for the linear and quadratic runs.
 
 Interpretation: sampling time is roughly the per-gradient cost times the number of gradient evaluations. Quadrature about doubles the gradient cost against the closed-form linear model. The broken-linear model is cheaper per gradient than quadrature yet took longer overall; this implies more gradient evaluations per draw (inferred from wall time divided by per-gradient time, not measured), plausibly from the poorly identified break under misspecification. The logp+grad timing uses PyTensor's compiled function, while nutpie uses its own backend, so the two are only indicative of each other.

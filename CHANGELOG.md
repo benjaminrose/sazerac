@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
 - `sazerac.SNTheory` and `SNPopulation`: per-observable distributions and slopes with shared-by-default populations, `summary()`, and `sazerac.spec` (`model_to_spec`, `model_from_spec`, `SPEC_VERSION`).
 - `sazerac.Sazerac`, `sazerac.builder` and `sazerac.diagnostics`: single-population model with closed-form per-SN marginal likelihood (linear and one broken-linear standardization), nutpie sampling with pointwise log-likelihood and embedded spec, and convergence checks. Requires `pytensor>=3.3.4` (older releases fail to compile with Apple clang 21).
 - `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 32 nodes per latent).
-- `benchmarks/single_population.py`: Roman-scale (15,000 SN) benchmark of compile time, logp+gradient time and nutpie sampling for linear, broken-linear and quadratic standardizations; results in `benchmarks/RESULTS.md`.
+- `benchmarks/single_population.py`: Roman-scale (15,000 SN) benchmark of compile time, logp+gradient time and nutpie sampling for linear, broken-linear (on linear and on broken-linear truth) and quadratic standardizations; results in `benchmarks/RESULTS.md`.
 - Model building rejects parameter names declared by two components (for example a population param `slope` next to `Linear()`), and the second broken-linear (quadrature) path is tested against a scipy reference, with its documented accuracy corrected to a few 1e-3 in logp.
 
 ### Changed

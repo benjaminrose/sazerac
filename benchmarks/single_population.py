@@ -2,7 +2,8 @@
 
 Every theory is fitted to data drawn with linear truth, so the BrokenLinear break and
 slopes are weakly identified; its sampling time reflects that misspecification and is
-not representative of a correctly specified fit.
+not representative of a correctly specified fit. The `broken_linear_truth` theory
+(not in the default set) draws data with a real break instead.
 """
 
 import argparse
@@ -40,7 +41,18 @@ THEORIES: dict[str, Callable[[], tuple[Standardization, Standardization]]] = {
     "linear": lambda: (Linear(), Linear()),
     "broken_linear": lambda: (BrokenLinear(), Linear()),
     "quadratic": lambda: (Quadratic(), Linear()),
+    "broken_linear_truth": lambda: (BrokenLinear(), Linear()),
 }
+
+# Data are drawn with a real x1 break (unequal slopes, break at the x1 mean).
+BROKEN_TRUTH = {
+    **TRUTH,
+    "x1_slope_low": -0.20,
+    "x1_slope_high": -0.05,
+    "x1_break_point": 0.0,
+}
+BROKEN_REPORT = ("M_B", "Om0", "x1_slope_low", "x1_slope_high", "x1_break_point")
+DEFAULT_THEORIES = ["linear", "broken_linear", "quadratic"]
 
 
 def peak_rss_gb() -> float:
@@ -51,8 +63,15 @@ def peak_rss_gb() -> float:
 
 def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
     """Time model build and compile, logp+gradient evaluation and sampling."""
-    data = make_single_population(n_sn, seed=DATA_SEED)
     x1, c = THEORIES[name]()
+    truth, report_names = TRUTH, REPORT
+    if name == "broken_linear_truth":
+        truth, report_names = BROKEN_TRUTH, BROKEN_REPORT
+        data = make_single_population(
+            n_sn, seed=DATA_SEED, truth=truth, x1_shift=BrokenLinear()
+        )
+    else:
+        data = make_single_population(n_sn, seed=DATA_SEED)
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()}, slopes={"x1": x1, "c": c}
     )
@@ -102,9 +121,9 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
     )
     post = idata["posterior"].to_dataset()
     est = [
-        f"{v}={float(post[v].median()):.3f} (truth {TRUTH[v]})"
-        for v in REPORT
-        if v in post and v in TRUTH
+        f"{v}={float(post[v].median()):.3f} (truth {truth[v]})"
+        for v in report_names
+        if v in post and v in truth
     ]
     print(f"{name}: medians " + ", ".join(est), flush=True)
     print(f"{name}: peak_rss_gb={peak_rss_gb():.2f}", flush=True)
@@ -118,7 +137,7 @@ def main() -> None:
     args = parser.parse_args()
     n_sn, draws, tune = (1_000, 100, 100) if args.quick else (15_000, 500, 500)
     print(f"n_sn={n_sn} nodes={DEFAULT_NODES} data_seed={DATA_SEED}", flush=True)
-    for name in args.theory or list(THEORIES):
+    for name in args.theory or DEFAULT_THEORIES:
         run(name, n_sn, draws, tune, chains=4)
 
 
