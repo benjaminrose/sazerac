@@ -11,22 +11,33 @@ print(sazerac.__version__)
 
 data = sazerac.SNData.from_table(
     {
-        "z": [0.1, 0.2],
-        "m_B": [19.0, 20.5],
-        "m_B_err": [0.1, 0.1],
-        "x1": [0.0, 1.0],
-        "x1_err": [0.2, 0.2],
+        "z": [0.05, 0.1, 0.2, 0.4, 0.8],
+        "m_B": [17.4, 19.0, 20.5, 22.2, 24.0],
+        "m_B_err": [0.1] * 5,
+        "x1": [0.0, 1.0, -0.5, 0.3, -1.2],
+        "x1_err": [0.2] * 5,
+        "c": [0.01, -0.05, 0.1, 0.0, 0.03],
+        "c_err": [0.03] * 5,
     },
-    ["m_B", "x1"],
-    errors={"m_B": "m_B_err", "x1": "x1_err"},
+    ["m_B", "x1", "c"],
+    errors={"m_B": "m_B_err", "x1": "x1_err", "c": "c_err"},
 )
-assert data.n_sn == 2 and data.covariance.shape == (2, 2, 2)
+assert data.n_sn == 5 and data.covariance.shape == (5, 3, 3)
 
-theory = sazerac.SNTheory(distributions={"x1": Normal()}, slopes={"x1": Linear()})
-assert theory.standardized_observables() == ("x1",)
-print(theory.summary())
+theory = sazerac.SNTheory(
+    distributions={"x1": Normal(), "c": Normal()},
+    slopes={"x1": Linear(), "c": Linear()},
+)
+assert theory.standardized_observables() == ("x1", "c")
 
 mu = sazerac.FlatLambdaCDM().distmod(np.array([0.1]), Om0=pt.constant(0.3)).eval()
 assert mu[0] > 0
+
+analysis = sazerac.Sazerac(data, theory, sazerac.FlatLambdaCDM())
+print(analysis.summary())
+model = analysis.model
+assert model.named_vars_to_dims["obs"] == ("sn",)
+logp = model.compile_logp()(model.initial_point())
+assert np.isfinite(logp), logp
 
 print("smoke test ok")

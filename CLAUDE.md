@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names still appear in docstrings, `__str__`/`__repr__`, the default model name (`"UNITY"`). The import name and main class are now `sazerac` / `Sazerac`.
+Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
 
 The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`.
 
@@ -25,7 +25,7 @@ make check PYTEST_ARGS='-m "not slow"'                # same, without slow tests
 make docs                                             # Sphinx build with warnings as errors
 ```
 
-Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root. Ruff (E, F, I, B, UP; line length 88), mypy (python 3.12 floor, `src`) and pytest are configured in `pyproject.toml`.
+Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from the repo root. `tests/synthetic.py` (imported as `from synthetic import ...`, since pytest puts `tests/` on `sys.path`) holds `TRUTH` and `make_single_population(n_sn, seed)`, which draws a Tripp dataset using AstroPy distances independent of the code under test. Ruff (E, F, I, B, UP; line length 88), mypy (python 3.12 floor, `src`) and pytest are configured in `pyproject.toml`.
 
 ## CI
 
@@ -33,34 +33,34 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 ## Architecture
 
-Three input objects are combined by `Sazerac` into a single `pymc.Model`:
+`sazerac/__init__.py` exports `SNData`, `SNTheory`, `SNPopulation`, `Sazerac`, `FlatLambdaCDM`, `Fixed` and the modules `priors`, `populations`, `standardizations` (`Normal` exists in both of the first two, so neither is top level). Three input objects are combined by `Sazerac` into a single `pymc.Model`:
 
 - `SNData` (`sndata.py`): `SNData.from_table(data, observables, errors, covariances=None, redshift="z", survey=None)` takes a path, dict, DataFrame or AstroPy `Table` and builds `.values` (n_sn, k), per-SN `.covariance` (n_sn, k, k; diagonal from error columns plus optional pairwise covariance columns), `.z`, `.survey_labels` and `.table` (a copy of the input). Construction validates columns, NaNs, errors > 0, z > 0 and symmetric positive-definite covariances, raising `ValueError` that names the column or SN index. `SNData(table, observables, covariance)` takes a covariance array directly.
 - `SNTheory` (`sntheory.py`): `magnitude`, `distributions` and `slopes` keyed by observable (`Population` and `Standardization` components), `absolute_magnitude` and `dispersion` priors, and optional `SNPopulation`s. Properties are shared by default; a population overrides only what it declares. `resolved()` maps population name to property key (`x1`, `x1_slope`) to `(component, is_own)`; with no populations there is one implicit population `"all"`. Every population must resolve every property. Spec dicts: `SNTheory.to_spec()` returns `{"magnitude", "distributions", "slopes", "absolute_magnitude", "dispersion", "populations": [{"name", "distributions", "slopes"}]}` (all keys always present; unknown or missing keys raise `ValueError`). `spec.model_to_spec` wraps it as `{"spec_version": SPEC_VERSION, "theory", "cosmology"}`.
 - `Cosmology` (`cosmology.py`, a `Component` of kind `cosmology`): `E(z, **params)` and `distmod(z, **params)` build the distance modulus in the PyMC graph at a fixed reference H0 = 70 (`H0_REF`) by per-interval 8-node Gauss-Legendre integration of 1/E over the sorted unique redshifts. `FlatLambdaCDM` samples `Om0` (default `Uniform(0, 1)`); `Fixed(cosmology)` or `Fixed(astropy_class=..., **params)` wraps an AstroPy cosmology as graph constants. `Fixed.distmod` adds 5 log10(H0/H0_REF) to AstroPy's value so it is referenced to H0 = 70 like `FlatLambdaCDM`. `Fixed.settings()` is `{"astropy_class": <name>, **constructor params as plain floats}` (assumed form); its spec keys are dynamic via `Component.spec_settings_keys`. `distmod` raises `ValueError` for z <= 0 or non-finite z. `LambdaCDM`, `wCDM`, `w0waCDM` return in design step 7.
 
-- `priors.py`: frozen, validated prior declarations (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) that build PyMC variables via `to_pymc(name, dims)` inside a `pm.Model`; `to_spec()`/`from_spec()` round-trip them as JSON-safe dicts. `TanAngle` makes `name_angle ~ Uniform` and a `tan` Deterministic. Not yet used by the combiner.
+- `priors.py`: frozen, validated prior declarations (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) that build PyMC variables via `to_pymc(name, dims)` inside a `pm.Model`; `to_spec()`/`from_spec()` round-trip them as JSON-safe dicts. `TanAngle` makes `name_angle ~ Uniform` and a `tan` Deterministic.
 - `components.py`: `Component` base class. A subclass declares `kind` (via abstract bases `Population`, `Standardization`), default `params` priors that instances override (`priors=`), and optional `settings()` (non-prior constructor arguments, listed in `settings_keys`). Concrete subclasses register under `(kind, name)` on class creation (name is the class name or `name=` keyword; `abstract=True` skips registration; a different class under an existing key raises `ValueError`). `to_spec()` writes `{"type", "priors", **settings}`; `components.from_spec(kind, spec)` rebuilds it, and a `type` like `"pkg.mod:Cls"` is an import path (used for user components outside `sazerac`).
-- `populations.py`: `Population` (`form` gives a `GaussianForm`, `draw`) and `Normal`. `standardizations.py`: `Standardization` with `magnitude_shift` and `marginal_form`; `Linear` and `BrokenLinear` return a closed-form `LinearShift`/`BrokenLinearShift`, `Quadratic` returns `None` (builder must integrate numerically). `magnitude_shift` uses only operators and `abs`, so it works on NumPy and PyTensor inputs. Not yet used by the combiner.
+- `populations.py`: `Population` (`form` gives a `GaussianForm`, `draw`) and `Normal`. `standardizations.py`: `Standardization` with `magnitude_shift` and `marginal_form`; `Linear` and `BrokenLinear` return a closed-form `LinearShift`/`BrokenLinearShift`, `Quadratic` returns `None` (builder must integrate numerically). `magnitude_shift` uses only operators and `abs`, so it works on NumPy and PyTensor inputs.
 
-`Sazerac._update_model()` (`sazerac.py`) builds the model and is re-run whenever the `sntheory` or `cosmology` property is set:
+`builder.build_model(data, theory, cosmology)` (`builder.py`), called by `Sazerac.__init__` after `check_observables` (missing observable raises `ValueError` listing the available ones):
 
-1. Global priors: absolute magnitude `M'_0` and intrinsic scatter `σ`.
-2. For each SNTheory variable, `_add_population()` creates hyperpriors, a latent `<var>_true` per observation (dim `observation`), and an observed likelihood against the data column. It returns the latent variable.
-3. `_add_standardization()` turns each latent variable into a correction term (`linear` uses a slope parameterized as `tan(θ)`).
-4. Target = `cosmology.distmod(z)` + `M'_0` minus the corrections, then latent and observed magnitude nodes.
+1. Coords `"sn"` and `"observable"` = `(theory.magnitude, *theory.standardized_observables())`; data values and covariances are reordered to it and extra data observables dropped.
+2. Parameters from `parameter_priors(theory, cosmology)`: `M_B`, `sigma_int`, cosmology params by name (`Om0`), then per observable `f"{obs}_{param}"` for population and standardization params (`x1_mu`, `x1_sigma`, `x1_slope`; `x1_slope_low`, `x1_slope_high`, `x1_break_point` unless the break is fixed). `TanAngle` priors also create `<name>_angle`.
+3. The reordered observation matrix is stored as `pm.Data("observations", dims=("sn", "observable"))` (in `constant_data` of the results). `"obs"` is a `pm.CustomDist` with dims `("sn",)`: its observed value is the magnitude column and the other observables enter its logp as constants, so the pointwise log-likelihood has one term per SN. The logp is `marginal_logp`, the closed-form marginal over the Gaussian latents (batched Cholesky): all-linear latents give one multivariate normal with covariance C_i + A diag(sigma^2) A^T + sigma_int^2 e0 e0^T; one broken-linear latent gives a log-sum-exp of two normal-times-log-normal-CDF terms (`pymc...dist_math.normal_lcdf`, stable in the tails, Sherman-Morrison for the rank-one update).
+
+`Sazerac.sample()` runs `pm.sample` (default `nuts_sampler="nutpie"`), always stores the pointwise log-likelihood, writes `json.dumps(model_to_spec(...))` to `idata.attrs["sazerac_spec"]`, and warns (`diagnostics.ConvergenceWarning`) when `diagnostics.check_convergence` (max rank R-hat <= 1.01, min bulk ESS >= 400, no divergences) fails. A NaN R-hat or ESS fails the check unless that variable's draws are exactly constant; missing `sample_stats["diverging"]` raises `ValueError`. `summary()` adds parameter priors and cosmology to `SNTheory.summary()`.
 
 Current limitations that matter when editing:
 
-- The data column `z` is hard-coded, and population likelihoods currently pass the value column as its own error (TODO in code).
-- `step` and `broken linear` standardizations raise `NotImplementedError`. The CLI (`__main__.py`) has no `main` yet; `test_main.py` is `xfail`.
-- `sample()` wraps `pymc.sample` and optionally extends the returned ArviZ `InferenceData` with prior and posterior predictive draws. Default draws are tiny (50/50, 1 chain) for testing.
+- Single population only: `theory.populations` raises `NotImplementedError` (design build step 4). Populations must return `GaussianForm`.
+- A standardization with no closed form (`Quadratic`) or more than one `BrokenLinear` latent raises `NotImplementedError` until numerical quadrature lands (plan Task 7b).
+- `"obs"` has no `random`, so prior and posterior predictive sampling are not available yet. `build_model`'s `name` is a label only (a PyMC model name would prefix every variable).
+- The CLI (`__main__.py`) has no `main` yet; `test_main.py` is `xfail` until design build step 8.
 
 ## Known Breakage
 
-Old-combiner window (Tasks 4 to 7a): the old `Sazerac` (`sazerac.py`) still uses the removed cosmology API, so `tests/test_sazerac.py` is non-strict `xfail` at module level and `src/sazerac/sazerac.py` is excluded from mypy. Task 7a removes both.
-
-The old combiner (`sazerac.py`) still uses the removed pre-Task-5 `SNData` API; its tests are xfail until Task 7a. `test_updating_sntheory`'s own strict `xfail` was dropped in Task 4 because it conflicts with the module-level marker.
+`pyproject.toml` sets a floor `pytensor>=3.3.4` (locked at 3.3.8): PyTensor 3.3.0 to 3.3.3 pass `-ld64` to Apple clang 21, which rejects it, so C compilation (and `model.initial_point()`, `pm.sample`) crashes on macOS.
 
 ## Docs
 

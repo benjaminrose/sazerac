@@ -25,7 +25,7 @@ check:## Run format check, lint, mypy, tests and docs build
 run: ## (not implemented)
 
 help:  ## Displays this message
-	@echo "Commands for unity"
+	@echo "Commands for sazerac"
 	#@echo " "
 	#@echo "Use -B or --always-make to force all dependencies to rerun."
 	@echo " "

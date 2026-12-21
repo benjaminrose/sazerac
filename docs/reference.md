@@ -7,6 +7,20 @@
    :members:
 ```
 
+## sazerac.builder
+
+```{eval-rst}
+.. automodule:: sazerac.builder
+   :members:
+```
+
+## sazerac.diagnostics
+
+```{eval-rst}
+.. automodule:: sazerac.diagnostics
+   :members:
+```
+
 ## sazerac.sndata
 
 ```{eval-rst}

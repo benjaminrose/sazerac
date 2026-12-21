@@ -1,10 +1,23 @@
 """Bayesian Type Ia supernova cosmology."""
 
-from importlib.metadata import version
+from importlib.metadata import version as _version
 
-from .cosmology import *  # noqa: F403
-from .sazerac import *  # noqa: F403
-from .sndata import *  # noqa: F403
-from .sntheory import *  # noqa: F403
+from sazerac import populations, priors, standardizations
+from sazerac.cosmology import Fixed, FlatLambdaCDM
+from sazerac.sazerac import Sazerac
+from sazerac.sndata import SNData
+from sazerac.sntheory import SNPopulation, SNTheory
 
-__version__ = version("sazerac")
+__all__ = [
+    "SNData",
+    "SNTheory",
+    "SNPopulation",
+    "Sazerac",
+    "FlatLambdaCDM",
+    "Fixed",
+    "priors",
+    "populations",
+    "standardizations",
+]
+
+__version__ = _version("sazerac")
