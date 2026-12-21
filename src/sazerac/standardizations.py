@@ -1,4 +1,8 @@
-"""Standardization relations that shift magnitudes by latent true values."""
+"""Standardization relations that shift magnitudes by latent true values.
+
+Two ``BrokenLinear`` standardizations in one model are accurate but comparatively slow;
+see the Performance section of the usage guide.
+"""
 
 from __future__ import annotations
 
@@ -47,6 +51,14 @@ class Standardization(Component, abstract=True):
         self, **params: TensorLike
     ) -> LinearShift | BrokenLinearShift | None:
         """Return the closed-form description, or None for numerical integration."""
+
+    def kinks(self, **params: TensorLike) -> tuple[TensorLike, ...]:
+        """Return true values where ``magnitude_shift`` is not smooth (default none).
+
+        Each kink is a scalar shared by all SNe and may be a graph variable (sampled).
+        Used only when the latent is integrated numerically, which splits there.
+        """
+        return ()
 
 
 _ANGLE = priors.TanAngle(-1.4, 1.4)
@@ -114,6 +126,9 @@ class BrokenLinear(Standardization):
         return BrokenLinearShift(
             params["slope_low"], params["slope_high"], self._break(params)
         )
+
+    def kinks(self, **params: TensorLike) -> tuple[TensorLike, ...]:
+        return (self._break(params),)
 
 
 class Quadratic(Standardization):

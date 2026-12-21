@@ -102,6 +102,15 @@ def test_fixed_break_with_prior_override_raises():
         )
 
 
+def test_kinks():
+    assert standardizations.Linear().kinks(slope=0.1) == ()
+    assert standardizations.Quadratic().kinks(slope=0.1, curvature=0.05) == ()
+    fixed = standardizations.BrokenLinear(break_point=0.3)
+    assert fixed.kinks(slope_low=0.1, slope_high=0.2) == (0.3,)
+    free = standardizations.BrokenLinear()
+    assert free.kinks(slope_low=0.1, slope_high=0.2, break_point=-1.0) == (-1.0,)
+
+
 def test_quadratic_has_no_closed_form():
     q = standardizations.Quadratic()
     assert q.marginal_form(slope=0.1, curvature=0.05) is None
