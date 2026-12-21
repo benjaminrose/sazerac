@@ -48,6 +48,13 @@ class Standardization(Component, abstract=True):
     ) -> LinearShift | BrokenLinearShift | None:
         """Return the closed-form description, or None for numerical integration."""
 
+    def kinks(self, **params: TensorLike) -> tuple[TensorLike, ...]:
+        """Return true values where ``magnitude_shift`` is not smooth (default none).
+
+        Numerical integration splits at these points, so a shift with one must list it.
+        """
+        return ()
+
 
 _ANGLE = priors.TanAngle(-1.4, 1.4)
 
@@ -114,6 +121,9 @@ class BrokenLinear(Standardization):
         return BrokenLinearShift(
             params["slope_low"], params["slope_high"], self._break(params)
         )
+
+    def kinks(self, **params: TensorLike) -> tuple[TensorLike, ...]:
+        return (self._break(params),)
 
 
 class Quadratic(Standardization):

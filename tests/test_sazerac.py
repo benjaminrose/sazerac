@@ -21,9 +21,26 @@ from sazerac.diagnostics import (
 )
 from sazerac.populations import Normal
 from sazerac.spec import model_from_spec, model_to_spec
-from sazerac.standardizations import BrokenLinear, Linear
+from sazerac.standardizations import (
+    BrokenLinear,
+    Linear,
+    Quadratic,
+    Standardization,
+)
 
 S_LO, S_HI = -0.1, -0.25
+
+
+class UserQuadratic(Standardization):
+    """A user nonlinear shift relying on the default ``kinks`` (none)."""
+
+    params = dict(Quadratic.params)
+
+    def magnitude_shift(self, true_value, **params):
+        return params["slope"] * true_value + params["curvature"] * true_value**2
+
+    def marginal_form(self, **params):
+        return None
 
 
 def tripp():
@@ -248,6 +265,23 @@ def test_far_break_equals_linear(b, slope):
 def test_tiny_dataset_finite_logp(n):
     s = Sazerac(make_single_population(n, seed=1), tripp(), FlatLambdaCDM())
     assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
+
+
+def test_user_nonlinear_standardization_without_kinks():
+    data = make_single_population(8, seed=3)
+    values = free_values(x1_curvature=0.05)
+
+    def logp(std: Standardization) -> np.ndarray:
+        theory = SNTheory(
+            distributions={"x1": Normal(), "c": Normal()},
+            slopes={"x1": std, "c": Linear()},
+        )
+        return obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, values)
+
+    assert UserQuadratic().kinks(slope=0.1, curvature=0.0) == ()
+    got = logp(UserQuadratic())
+    assert np.all(np.isfinite(got))
+    np.testing.assert_allclose(got, logp(Quadratic()), rtol=0, atol=1e-12)
 
 
 def test_magnitude_only_theory():
