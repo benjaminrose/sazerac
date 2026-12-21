@@ -80,17 +80,38 @@ def _components(
 
 
 def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]:
-    """Return every model parameter name with its prior, in creation order."""
-    out: dict[str, Prior] = {
-        "M_B": theory.absolute_magnitude,
-        "sigma_int": theory.dispersion,
-    }
-    out.update(cosmology.resolved_priors())
+    """Return every model parameter name with its prior, in creation order.
+
+    Raises ``ValueError`` when two components would create the same parameter name.
+    """
+    out: dict[str, Prior] = {}
+    owners: dict[str, str] = {}
+
+    def add(priors: Mapping[str, Prior], owner: str, prefix: str = "") -> None:
+        for p, prior in priors.items():
+            key = f"{prefix}{p}"
+            if key in out:
+                raise ValueError(
+                    f"Parameter name {key!r} is declared by both {owners[key]} and "
+                    f"{owner}; rename one of the parameters"
+                )
+            out[key] = prior
+            owners[key] = owner
+
+    add({"M_B": theory.absolute_magnitude}, "the absolute magnitude")
+    add({"sigma_int": theory.dispersion}, "the intrinsic dispersion")
+    add(cosmology.resolved_priors(), f"cosmology {type(cosmology).__name__}")
     for obs, (pop, std) in _components(theory).items():
-        out.update({f"{obs}_{p}": prior for p, prior in pop.resolved_priors().items()})
+        add(
+            pop.resolved_priors(),
+            f"population {type(pop).__name__} on {obs!r}",
+            f"{obs}_",
+        )
         if std is not None:
-            out.update(
-                {f"{obs}_{p}": prior for p, prior in std.resolved_priors().items()}
+            add(
+                std.resolved_priors(),
+                f"standardization {type(std).__name__} on {obs!r}",
+                f"{obs}_",
             )
     return out
 
