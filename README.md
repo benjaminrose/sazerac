@@ -22,11 +22,13 @@ uv sync --extra dev
 
 ## Development
 
-Run the format check, lint, type check, tests and docs build with:
+Run the spelling check, format check, lint, type check, tests and docs build with:
 
 ```bash
 make check
 ```
+
+Run `pre-commit install` once per clone to check spelling on each commit. See CONTRIBUTING.md for details.
 
 ## License
 

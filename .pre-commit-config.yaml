@@ -1,0 +1,9 @@
+# Install once per clone with: pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: codespell
+        name: codespell
+        entry: uv run codespell
+        language: system
+        types: [text]
