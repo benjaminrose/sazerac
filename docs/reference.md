@@ -34,3 +34,24 @@
 .. automodule:: sazerac.priors
    :members:
 ```
+
+## sazerac.components
+
+```{eval-rst}
+.. automodule:: sazerac.components
+   :members:
+```
+
+## sazerac.populations
+
+```{eval-rst}
+.. automodule:: sazerac.populations
+   :members:
+```
+
+## sazerac.standardizations
+
+```{eval-rst}
+.. automodule:: sazerac.standardizations
+   :members:
+```
