@@ -1,4 +1,9 @@
-"""Roman-scale single-population benchmark: compile, logp+gradient and sampling time."""
+"""Roman-scale single-population benchmark: compile, logp+gradient and sampling time.
+
+Every theory is fitted to data drawn with linear truth, so the BrokenLinear break and
+slopes are weakly identified; its sampling time reflects that misspecification and is
+not representative of a correctly specified fit.
+"""
 
 import argparse
 import resource
@@ -77,7 +82,7 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
     report = check_convergence(idata)
     print(
         f"{name}: sample_wall_s={wall:.1f} (draws={draws}, tune={tune}, "
-        f"chains={chains}, nutpie compile included)",
+        f"chains={chains}; includes model build, SNData validation, nutpie compile)",
         flush=True,
     )
     print(
@@ -85,6 +90,13 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
         f" divergences={report.n_divergent}",
         flush=True,
     )
+    stats = idata["sample_stats"].to_dataset()
+    extra = [
+        f"mean_{v}={float(stats[v].mean()):.1f}"
+        for v in ("n_steps", "tree_depth", "depth")
+        if v in stats
+    ]
+    print(f"{name}: " + (" ".join(extra) or "no n_steps/depth in sample_stats"))
     post = idata["posterior"].to_dataset()
     est = [
         f"{v}={float(post[v].median()):.3f} (truth {TRUTH[v]})"
