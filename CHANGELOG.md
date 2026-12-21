@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
 - Spelling checks with codespell in `make check`, CI and a pre-commit hook; contributor guide rewritten for the current tooling.
 - Read the Docs badge and documentation link in the README.
 - `sazerac.components`, `sazerac.populations`, `sazerac.standardizations`: component interfaces, name registry with import-path user components, `Normal` population, and `Linear`, `BrokenLinear` and `Quadratic` standardizations.
+- `sazerac.cosmology`: sampled `FlatLambdaCDM` (in-graph distance modulus, Gauss-Legendre integral) and `Fixed` AstroPy cosmology; the old `LambdaCDM`, `wCDM`, `w0waCDM` wrappers are removed until design step 7.
+- `sazerac.SNData`: core form with observables, per-SN covariance (diagonal, pairwise or full) and validation; replaces the old column-name wrapper.
+- `sazerac.SNTheory` and `SNPopulation`: per-observable distributions and slopes with shared-by-default populations, `summary()`, and `sazerac.spec` (`model_to_spec`, `model_from_spec`, `SPEC_VERSION`); replaces the old list-based `SNTheory`.
+- `sazerac.Sazerac`, `sazerac.builder` and `sazerac.diagnostics`: single-population model with closed-form per-SN marginal likelihood (linear and one broken-linear standardization), nutpie sampling with pointwise log-likelihood and embedded spec, and convergence checks; replaces the old combiner. Requires `pytensor>=3.3.4` (older releases fail to compile with Apple clang 21).
 
 ### Changed
 

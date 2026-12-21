@@ -1,120 +1,371 @@
-"""Test cases for the Sazerac module."""
+"""Tests for the model builder, marginal likelihood, diagnostics and Sazerac."""
 
+import json
+from collections.abc import Mapping
+
+import numpy as np
+import pymc as pm
+import pytensor.tensor as pt
 import pytest
+from arviz_base import from_dict
+from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
+from astropy.table import Table
+from scipy import integrate, stats
+from synthetic import TRUTH, make_single_population
 
-from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory
-
-
-def test_construction():
-    data = {
-        "x1": [1.0, -2.3, 0.01],
-        "c": [0.3, -0.2, 0.02],
-        "z": [0.01, 0.1, 0.5],
-        "m": [14.0, 19.0, 22.5],
-        "m_err": [0.1, 0.1, 0.1],
-    }
-
-    Sazerac(
-        SNData(data),
-        SNTheory(["c"], ["linear"], ["normal"]),
-        FlatLambdaCDM(H0=70, Om0=0.3),
-    )
-
-
-def test_construction_without_SNData_object():
-    data = {
-        "x1": [1.0, -2.3, 0.01],
-        "c": [0.3, -0.2, 0.02],
-        "z": [0.01, 0.1, 0.5],
-        "m": [14.0, 19.0, 22.5],
-        "m_err": [0.1, 0.1, 0.1],
-    }
-
-    Sazerac(
-        data,
-        SNTheory(["c"], ["linear"], ["normal"]),
-        FlatLambdaCDM(H0=70, Om0=0.3),
-    )
-
-
-def test_construction_with_data_path():
-    Sazerac(
-        "tests/data/test_data.csv",
-        SNTheory(["c"], ["linear"], ["normal"]),
-        FlatLambdaCDM(H0=70, Om0=0.3),
-    )
-
-
-@pytest.mark.xfail(
-    raises=NotImplementedError,
-    strict=True,
-    reason="'broken linear' standardization not implemented",
+from sazerac import FlatLambdaCDM, Sazerac, SNData, SNPopulation, SNTheory
+from sazerac.diagnostics import (
+    ConvergenceReport,
+    ConvergenceWarning,
+    check_convergence,
 )
-def test_updating_sntheory():
-    v1 = Sazerac(
-        "tests/data/test_data.csv",
-        SNTheory(["c"], ["linear"], ["normal"]),
-        FlatLambdaCDM(H0=70, Om0=0.3),
+from sazerac.populations import Normal
+from sazerac.spec import model_from_spec, model_to_spec
+from sazerac.standardizations import BrokenLinear, Linear, Quadratic
+
+S_LO, S_HI = -0.1, -0.25
+
+
+def tripp():
+    return SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
     )
-    new_theory = SNTheory(["x1"], ["broken linear"], ["normal"])
-    v1.sntheory = new_theory
-    assert v1.sntheory == new_theory
 
 
-def test_updating_cosmology():
-    v1 = Sazerac(
-        "tests/data/test_data.csv",
-        SNTheory(["c"], ["linear"], ["normal"]),
-        FlatLambdaCDM(H0=70, Om0=0.3),
+def broken_theory(break_point: float | None) -> SNTheory:
+    return SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": BrokenLinear(break_point=break_point), "c": Linear()},
     )
-    new_cosmo = FlatLambdaCDM(H0=75, Om0=0.25)
-    v1.cosmology = new_cosmo
-    print(v1.cosmology)
-    print(new_cosmo)
-    assert v1.cosmology == new_cosmo
 
 
-def test_str():
-    data = {
-        "x1": [1.0, -2.3, 0.01],
-        "x1_err": [0.3, -0.2, 0.02],
-        "z": [0.01, 0.1, 0.5],
-        "m": [14.0, 19.0, 22.5],
-        "m_err": [0.1, 0.1, 0.1],
-    }
+def free_values(**overrides: float) -> dict[str, float]:
+    """Untransformed free-variable values at TRUTH, with slopes given as angles."""
+    values = {k: v for k, v in TRUTH.items() if not k.endswith("_slope")}
+    values["x1_slope_angle"] = np.arctan(TRUTH["x1_slope"])
+    values["c_slope_angle"] = np.arctan(TRUTH["c_slope"])
+    values.update(overrides)
+    return values
 
-    str(
-        Sazerac(
-            SNData(data),
-            SNTheory(["x1"], ["linear"], ["normal"]),
-            FlatLambdaCDM(H0=70, Om0=0.3),
+
+def broken_values(**extra: float) -> dict[str, float]:
+    values = free_values(
+        x1_slope_low_angle=np.arctan(S_LO), x1_slope_high_angle=np.arctan(S_HI)
+    )
+    del values["x1_slope_angle"]
+    values.update(extra)
+    return values
+
+
+def to_point(model: pm.Model, values: Mapping[str, float]) -> dict[str, np.ndarray]:
+    """Map untransformed free-variable values to the model's value-variable point."""
+    point = {}
+    for rv in model.free_RVs:
+        value_var = model.rvs_to_values[rv]
+        transform = model.rvs_to_transforms.get(rv)
+        x = np.asarray(values[rv.name], dtype=float)
+        if transform is not None:
+            x = transform.forward(pt.as_tensor(x), *rv.owner.inputs).eval()
+        point[value_var.name] = x
+    return point
+
+
+def obs_logp(model: pm.Model, values: Mapping[str, float]) -> np.ndarray:
+    """Per-SN log-likelihood of ``obs`` at the given free-variable values."""
+    fn = model.compile_fn(
+        model.logp(vars=[model["obs"]], sum=False)[0],
+        inputs=model.value_vars,
+        on_unused_input="ignore",
+    )
+    return np.asarray(fn(to_point(model, values)))
+
+
+def linear_reference(data: SNData) -> np.ndarray:
+    """Per-SN scipy log-density of the all-linear marginal at TRUTH."""
+    t = TRUTH
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value
+    s = np.array([t["x1_slope"], t["c_slope"]])
+    pop_mu = np.array([t["x1_mu"], t["c_mu"]])
+    pop_var = np.array([t["x1_sigma"], t["c_sigma"]]) ** 2
+    a = np.vstack([s, np.eye(2)])
+    s_pop = a @ np.diag(pop_var) @ a.T
+    s_pop[0, 0] += t["sigma_int"] ** 2
+    out = []
+    for i in range(data.n_sn):
+        mean = np.concatenate([[mu[i] + t["M_B"] + s @ pop_mu], pop_mu])
+        cov = data.covariance[i] + s_pop
+        out.append(stats.multivariate_normal(mean, cov).logpdf(data.values[i]))
+    return np.array(out)
+
+
+def broken_reference(data: SNData, b: float) -> np.ndarray:
+    """Per-SN log of a quad integral over u_x1 with c marginalized analytically."""
+    t = TRUTH
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value
+    shift = BrokenLinear(break_point=b)
+    a_c = np.array([t["c_slope"], 0.0, 1.0])
+    sigma_r_pop = t["c_sigma"] ** 2 * np.outer(a_c, a_c)
+    sigma_r_pop[0, 0] += t["sigma_int"] ** 2
+    out = []
+    for i in range(data.n_sn):
+        cov = data.covariance[i] + sigma_r_pop
+        o = data.values[i]
+
+        def integrand(
+            u: float, i: int = i, cov: np.ndarray = cov, o: np.ndarray = o
+        ) -> float:
+            m = mu[i] + t["M_B"] + t["c_slope"] * t["c_mu"]
+            m += shift.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
+            mean = np.array([m, u, t["c_mu"]])
+            return float(
+                stats.multivariate_normal(mean, cov).pdf(o)
+                * stats.norm(t["x1_mu"], t["x1_sigma"]).pdf(u)
+            )
+
+        lo, hi = o[1] - 3.0, o[1] + 3.0
+        points = [p for p in (b,) if lo < p < hi]
+        val, _ = integrate.quad(
+            integrand, lo, hi, points=points, epsabs=0.0, epsrel=1e-12, limit=500
         )
+        out.append(np.log(val))
+    return np.array(out)
+
+
+def test_missing_observable_raises():
+    data = make_single_population(20, seed=0)
+    theory = SNTheory(distributions={"X1": Normal()}, slopes={"X1": Linear()})
+    with pytest.raises(ValueError, match="X1") as err:
+        Sazerac(data, theory, FlatLambdaCDM())
+    assert "x1" in str(err.value)
+
+
+def test_model_variables_and_pointwise_obs():
+    s = Sazerac(make_single_population(20, seed=0), tripp(), FlatLambdaCDM())
+    assert {"M_B", "sigma_int", "x1_mu", "x1_slope", "c_slope", "Om0", "obs"} <= set(
+        s.model.named_vars
     )
+    assert s.model.named_vars_to_dims["obs"] == ("sn",)
+    assert tuple(s.model.coords["observable"]) == ("m_B", "x1", "c")
+    assert len(s.model.coords["sn"]) == 20
 
 
-def test_repr():
-    data = {
-        "x1": [1.0, -2.3, 0.01],
-        "x1_err": [0.3, -0.2, 0.02],
-        "z": [0.01, 0.1, 0.5],
-        "m": [14.0, 19.0, 22.5],
-        "m_err": [0.1, 0.1, 0.1],
-    }
+def test_broken_linear_variable_names():
+    data = make_single_population(10, seed=0)
+    fixed = Sazerac(data, broken_theory(0.5), FlatLambdaCDM()).model.named_vars
+    assert {"x1_slope_low", "x1_slope_high"} <= set(fixed)
+    assert "x1_break_point" not in fixed
+    fitted = Sazerac(data, broken_theory(None), FlatLambdaCDM()).model.named_vars
+    assert "x1_break_point" in fitted
 
-    repr(
+
+def test_marginal_logp_matches_scipy():
+    data = make_single_population(20, seed=0)
+    s = Sazerac(data, tripp(), FlatLambdaCDM())
+    got = obs_logp(s.model, free_values())
+    assert got.shape == (20,)
+    np.testing.assert_allclose(got, linear_reference(data), rtol=0, atol=1e-8)
+
+
+def test_linear_logp_matches_direct_double_integral():
+    # Independent of the A diag(sigma^2) A^T formula: integrate the latents directly.
+    data = make_single_population(3, seed=9)
+    s = Sazerac(data, tripp(), FlatLambdaCDM())
+    got = obs_logp(s.model, free_values())
+    t = TRUTH
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value
+    i = 0
+    o = data.values[i]
+    cov = data.covariance[i].copy()
+    cov[0, 0] += t["sigma_int"] ** 2
+    mvn = stats.multivariate_normal(np.zeros(3), cov)
+    pop_x1 = stats.norm(t["x1_mu"], t["x1_sigma"])
+    pop_c = stats.norm(t["c_mu"], t["c_sigma"])
+
+    def integrand(u_c: float, u_x1: float) -> float:
+        m = mu[i] + t["M_B"] + t["x1_slope"] * u_x1 + t["c_slope"] * u_c
+        resid = o - np.array([m, u_x1, u_c])
+        return float(mvn.pdf(resid) * pop_x1.pdf(u_x1) * pop_c.pdf(u_c))
+
+    val, _ = integrate.dblquad(
+        integrand,
+        o[1] - 2.0,
+        o[1] + 2.0,
+        o[2] - 0.4,
+        o[2] + 0.4,
+        epsabs=0.0,
+        epsrel=1e-11,
+    )
+    assert got[i] == pytest.approx(np.log(val), abs=1e-8)
+
+
+def test_data_observable_order_and_extras_do_not_matter():
+    data = make_single_population(15, seed=4)
+    order = [2, 0, 1]
+    table = data.table
+    table["extra"] = np.ones(len(table))
+    k = len(order)
+    cov = np.zeros((data.n_sn, k + 1, k + 1))
+    cov[:, :k, :k] = data.covariance[:, order][:, :, order]
+    cov[:, k, k] = 1.0
+    shuffled = SNData(table, ["c", "m_B", "x1", "extra"], cov)
+    base = obs_logp(Sazerac(data, tripp(), FlatLambdaCDM()).model, free_values())
+    other = obs_logp(Sazerac(shuffled, tripp(), FlatLambdaCDM()).model, free_values())
+    np.testing.assert_allclose(other, base, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+@pytest.mark.parametrize("b", [-1.0, 0.0, 1.5])
+def test_broken_linear_logp_matches_numerical_integral(b, fixed):
+    data = make_single_population(20, seed=5)
+    if fixed:
+        model = Sazerac(data, broken_theory(b), FlatLambdaCDM()).model
+        values = broken_values()
+    else:
+        model = Sazerac(data, broken_theory(None), FlatLambdaCDM()).model
+        values = broken_values(x1_break_point=b)
+    got = obs_logp(model, values)
+    np.testing.assert_allclose(got, broken_reference(data, b), rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize(("b", "slope"), [(10.0, S_LO), (-10.0, S_HI)])
+def test_far_break_equals_linear(b, slope):
+    data = make_single_population(30, seed=6)
+    model = Sazerac(data, broken_theory(None), FlatLambdaCDM()).model
+    values = broken_values(x1_break_point=b)
+    got = obs_logp(model, values)
+    assert np.all(np.isfinite(got))
+    grad = model.compile_dlogp()(to_point(model, values))
+    assert np.all(np.isfinite(grad))
+    # Above the break the shift is s_hi * u + (s_lo - s_hi) * b, a constant offset.
+    m_b = TRUTH["M_B"] + (0.0 if slope == S_LO else (S_LO - S_HI) * b)
+    linear = Sazerac(data, tripp(), FlatLambdaCDM()).model
+    ref = obs_logp(linear, free_values(x1_slope_angle=np.arctan(slope), M_B=m_b))
+    np.testing.assert_allclose(got, ref, rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("n", [1, 5])
+def test_tiny_dataset_finite_logp(n):
+    s = Sazerac(make_single_population(n, seed=1), tripp(), FlatLambdaCDM())
+    assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
+
+
+def test_magnitude_only_theory():
+    data = make_single_population(10, seed=7)
+    s = Sazerac(data, SNTheory(), FlatLambdaCDM())
+    assert tuple(s.model.coords["observable"]) == ("m_B",)
+    assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
+
+
+def test_unsupported_theories_raise():
+    data = make_single_population(10, seed=0)
+    with pytest.raises(NotImplementedError, match="Multiple populations"):
         Sazerac(
-            SNData(data),
-            SNTheory(["x1"], ["linear"], ["normal"]),
-            FlatLambdaCDM(H0=70, Om0=0.3),
+            data,
+            SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
+            FlatLambdaCDM(),
         )
+    quad = SNTheory(distributions={"x1": Normal()}, slopes={"x1": Quadratic()})
+    with pytest.raises(NotImplementedError, match="closed-form marginal"):
+        Sazerac(data, quad, FlatLambdaCDM())
+    two = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": BrokenLinear(), "c": BrokenLinear()},
     )
+    with pytest.raises(NotImplementedError, match="More than one broken-linear"):
+        Sazerac(data, two, FlatLambdaCDM())
 
 
-#
-#
-# def test_save_model_plot():
-#     pass
-#
-#
-# def test_sample():
-#     pass
+def test_summary_lists_parameters_and_cosmology():
+    text = Sazerac(
+        make_single_population(5, seed=0), tripp(), FlatLambdaCDM()
+    ).summary()
+    for name in ("M_B", "sigma_int", "x1_mu", "x1_slope", "c_sigma", "Om0"):
+        assert name in text
+    assert "FlatLambdaCDM" in text
+
+
+def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
+    return from_dict({"posterior": posterior, "sample_stats": {"diverging": diverging}})
+
+
+def test_check_convergence_ok_and_failures():
+    rng = np.random.default_rng(0)
+    good = _idata({"a": rng.normal(size=(4, 1000))}, np.zeros((4, 1000), bool))
+    report = check_convergence(good)
+    assert isinstance(report, ConvergenceReport)
+    assert report.ok and report.n_divergent == 0
+    assert report.max_rhat < 1.01 and report.min_ess_bulk > 400
+
+    stuck = rng.normal(size=(4, 1000)) + np.arange(4)[:, None]
+    bad = _idata({"a": stuck}, np.zeros((4, 1000), bool))
+    assert not check_convergence(bad).ok
+
+    div = np.zeros((4, 1000), bool)
+    div[0, :3] = True
+    report = check_convergence(_idata({"a": rng.normal(size=(4, 1000))}, div))
+    assert report.n_divergent == 3 and not report.ok
+
+
+def test_check_convergence_nan_fails_but_constant_is_exempt():
+    rng = np.random.default_rng(1)
+    no_div = np.zeros((4, 1000), bool)
+    ok_draws = rng.normal(size=(4, 1000))
+    nan_draws = rng.normal(size=(4, 1000))
+    nan_draws[1, 5] = np.nan
+    report = check_convergence(_idata({"a": ok_draws, "b": nan_draws}, no_div))
+    assert not report.ok
+    assert report.max_rhat == np.inf and report.min_ess_bulk == 0.0
+
+    constant = np.full((4, 1000), 2.5)
+    report = check_convergence(_idata({"a": ok_draws, "k": constant}, no_div))
+    assert report.ok and np.isfinite(report.max_rhat)
+
+
+def test_check_convergence_requires_diverging():
+    rng = np.random.default_rng(2)
+    idata = from_dict(
+        {
+            "posterior": {"a": rng.normal(size=(4, 1000))},
+            "sample_stats": {"lp": rng.normal(size=(4, 1000))},
+        }
+    )
+    with pytest.raises(ValueError, match="diverging"):
+        check_convergence(idata)
+    with pytest.raises(ValueError, match="diverging"):
+        check_convergence(from_dict({"posterior": {"a": rng.normal(size=(4, 100))}}))
+
+
+def test_sample_stores_loglik_and_spec_and_warns():
+    s = Sazerac(make_single_population(10, seed=8), tripp(), FlatLambdaCDM())
+    with pytest.warns(ConvergenceWarning, match="convergence"):
+        idata = s.sample(draws=20, tune=20, chains=2, random_seed=1)
+    assert idata.log_likelihood["obs"].dims == ("chain", "draw", "sn")
+    assert idata.log_likelihood["obs"].shape == (2, 20, 10)
+    stored = idata.constant_data["observations"]
+    assert stored.dims == ("sn", "observable")
+    np.testing.assert_array_equal(stored.values, s.data.values)
+    theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
+    assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
+
+
+# Short chains can exceed R-hat 1.01; recovery is what this test checks.
+@pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
+@pytest.mark.slow
+def test_recovers_truth():
+    s = Sazerac(make_single_population(500, seed=2), tripp(), FlatLambdaCDM())
+    idata = s.sample(draws=500, tune=500, chains=2, random_seed=3)
+    post = idata.posterior
+    for k, v in TRUTH.items():
+        assert abs(float(post[k].median()) - v) < 4 * float(post[k].std()), k
+    assert "obs" in idata.log_likelihood
+    theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
+    assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
+
+
+def test_synthetic_generator_shapes():
+    data = make_single_population(12, seed=0)
+    assert data.observables == ("m_B", "x1", "c")
+    assert data.values.shape == (12, 3)
+    assert np.all((data.z > 0.01) & (data.z < 1.2))
+    assert isinstance(data.table, Table)
