@@ -34,6 +34,8 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
+# Half-width, in proposal standard deviations, of the range split at kinks.
+_KINK_RANGE = 10.0
 DEFAULT_NODES = 32
 """Gauss-Hermite nodes per numerically integrated latent (set by the accuracy tests)."""
 
@@ -42,13 +44,15 @@ DEFAULT_NODES = 32
 class Latent:
     """A Gaussian latent true value and the shift it adds to the magnitude.
 
-    ``shift`` is the closed form, or None when ``magnitude_shift`` must be integrated.
+    ``shift`` is the closed form, or None when ``magnitude_shift`` must be integrated;
+    ``kinks`` are true values where ``magnitude_shift`` is not smooth.
     """
 
     mean: Any
     sigma: Any
     shift: LinearShift | BrokenLinearShift | None
     magnitude_shift: Callable[[Any], Any] | None = None
+    kinks: tuple[Any, ...] = ()
 
 
 def check_observables(data: SNData, theory: SNTheory) -> tuple[str, ...]:
@@ -208,8 +212,8 @@ def _proposal(
 ) -> tuple[TensorVariable, TensorVariable, TensorVariable]:
     """Return the joint Gaussian conditional of the ``quad`` latents given an SN's data.
 
-    Returns the mean (n_sn, Q), a factor R with R R' = covariance (n_sn, Q, Q) and
-    log det R (n_sn,).
+    Returns the mean (n_sn, Q), the lower Cholesky factor L of the covariance
+    (n_sn, Q, Q) and log det L (n_sn,).
     """
     d = len(latents) + 1
     e0 = _unit(d, 0)
@@ -252,10 +256,10 @@ def _proposal(
         np.broadcast_to(np.eye(len(quad)), (cov.shape[0], len(quad), len(quad)))
     )
     chol_inv = solve_triangular(chol, eye, lower=True)
-    factor = chol_inv.transpose(0, 2, 1)
-    mean = pt.sum(factor * pt.sum(chol_inv * h[:, None, :], axis=-1)[:, None, :], -1)
+    covariance = pt.swapaxes(chol_inv, -1, -2) @ chol_inv
+    mean = pt.sum(covariance * h[:, None, :], axis=-1)
     log_det = -pt.sum(pt.log(pt.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
-    return mean, factor, log_det
+    return mean, cholesky(covariance), log_det
 
 
 def marginal_logp(
@@ -270,8 +274,8 @@ def marginal_logp(
 
     ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
-    A second broken-linear latent is accurate only to about 1e-3 in logp because of its
-    kink (measured 1.5e-4 at 32 nodes).
+    A latent with kinks (such as a second broken-linear one) is split at them, with
+    Gauss-Legendre nodes on each piece of +-10 proposal sigmas.
     """
     broken = [
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
@@ -284,20 +288,55 @@ def marginal_logp(
             raise ValueError(f"Latent {k} needs magnitude_shift for quadrature")
 
     # Tensor-product grid on the joint conditional of the quadrature latents given all
-    # of the SN's data; log-weights carry the exact prior-to-proposal density ratio.
-    x, logw = gauss_hermite(n_quadrature)
-    grid = np.indices((n_quadrature,) * len(quad)).reshape(len(quad), -1)
-    mean, factor, log_det = _proposal(o, cov, offset, sigma_int, latents, quad)
-    nodes = mean[:, :, None] + factor @ pt.as_tensor(x[grid])
-    log_proposal = (
-        -0.5 * np.sum(x[grid] ** 2, axis=0)
-        - log_det[:, None]
-        - 0.5 * len(quad) * _LOG_2PI
-    )
-    log_weight: Any = np.sum(logw[grid], axis=0) - log_proposal
+    # of the SN's data, u = mean + L x with L lower triangular, built one latent at a
+    # time so a kink in u_q is a cut in x_q given the earlier x. Log-weights carry the
+    # exact prior-to-proposal density ratio, so this is quadrature of the true integral.
+    mean, chol, log_det = _proposal(o, cov, offset, sigma_int, latents, quad)
+    x_gh, logw_gh = gauss_hermite(n_quadrature)
+    gh_term = logw_gh + 0.5 * x_gh**2 + 0.5 * _LOG_2PI  # log of w e^{x^2/2} sqrt(2 pi)
+    x_gl, w_gl = np.polynomial.legendre.leggauss(n_quadrature)
+    n_sn = o.shape[0]
+    xs: list[Any] = []  # standardized coordinates of earlier latents, (n_sn, G)
+    log_weight: Any = log_det[:, None]
+    g = 1  # grid size so far
+    for q, k in enumerate(quad):
+        lat = latents[k]
+        centre = mean[:, q, None] + sum(
+            (chol[:, q, r, None] * xs[r] for r in range(q)), pt.zeros((1, 1))
+        )
+        scale = chol[:, q, q, None, None]
+        if not lat.kinks:
+            x_q = pt.as_tensor(x_gh)[None, None, :]
+            term = pt.as_tensor(gh_term)[None, None, :]
+        else:
+            # Gauss-Legendre on each piece of [-R, R] (proposal units) between kinks.
+            cuts = pt.stack([pt.as_tensor(c, dtype="float64") for c in lat.kinks])
+            if len(lat.kinks) > 1:
+                cuts = pt.sort(cuts)
+            t = pt.clip((cuts - centre[..., None]) / scale, -_KINK_RANGE, _KINK_RANGE)
+            edge = pt.full((n_sn, g, 1), _KINK_RANGE)
+            bounds = pt.concatenate([-edge, t, edge], axis=-1)
+            half = (bounds[..., 1:] - bounds[..., :-1]) / 2
+            mid = (bounds[..., 1:] + bounds[..., :-1]) / 2
+            # (n_sn, G, segments * nodes); an empty piece gets a negligible weight.
+            x_q = (mid[..., None] + half[..., None] * x_gl).reshape((n_sn, g, -1))
+            log_half = pt.log(pt.maximum(half, 1e-300))
+            term = (log_half[..., None] + np.log(w_gl)).reshape((n_sn, g, -1))
+        m = n_quadrature * (len(lat.kinks) + 1)
+        full = (n_sn, g, m)
+
+        def expand(a: Any, full: tuple[Any, ...] = full) -> Any:
+            return pt.broadcast_to(a, full).reshape((n_sn, -1))
+
+        xs = [expand(x[:, :, None]) for x in xs] + [expand(x_q)]
+        log_weight = expand(log_weight[:, :, None] + term)
+        g *= m
     fixed = {}
     for q, k in enumerate(quad):
-        lat, u = latents[k], nodes[:, q, :]
+        lat = latents[k]
+        u = mean[:, q, None] + sum(
+            (chol[:, q, r, None] * xs[r] for r in range(q + 1)), pt.zeros((1, 1))
+        )
         log_weight = log_weight + (
             -0.5 * ((u - lat.mean) / lat.sigma) ** 2
             - pt.log(lat.sigma)
@@ -321,7 +360,8 @@ def build_model(
     The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
     the full per-SN marginal over all observables (stored as data ``"observations"``).
     ``name`` labels the analysis; it is not used as a PyMC name prefix.
-    ``n_quadrature`` is the Gauss-Hermite node count per numerically integrated latent.
+    ``n_quadrature`` is the node count per numerically integrated latent (per piece
+    between kinks for a latent with kinks).
     """
     observables = check_observables(data, theory)
     components = _components(theory)
@@ -371,9 +411,9 @@ def build_model(
                     lats.append(Latent(mean, sigma, LinearShift(0.0)))
                 else:
                     shift = std.marginal_form(**p)
-                    lats.append(
-                        Latent(mean, sigma, shift, partial(std.magnitude_shift, **p))
-                    )
+                    magnitude = partial(std.magnitude_shift, **p)
+                    kinks = tuple(std.kinks(**p))
+                    lats.append(Latent(mean, sigma, shift, magnitude, kinks))
             o = pt.concatenate([value[:, None], pt.as_tensor(values[:, 1:])], axis=1)
             return marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
 

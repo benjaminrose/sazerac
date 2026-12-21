@@ -278,6 +278,7 @@ Selection is a component per survey, because real selection is more than a magni
   - Broken linear on a Gaussian latent: closed form. The integral over the latent splits at the break into two truncated-Gaussian terms, each a multivariate normal density times a normal CDF, combined with log-sum-exp in log space.
   - Quadratic and user-defined nonlinear shifts: per-SN Gauss–Hermite quadrature over that latent, centred and scaled on the latent's conditional distribution given the SN's measurements. Latents with linear standardizations stay analytic.
   - Two nonlinear latents on one SN use a tensor-product grid; cost is tracked by the benchmark.
+  - A standardization declares its kinks (points where the shift is not smooth, such as a broken-linear break). Quadrature splits the latent's range at each kink and integrates every piece with its own Gauss rule, so a kinked latent integrated numerically (for example a second broken-linear one) keeps full accuracy.
   - A nonlinear standardization of a color component that also carries exponential dust needs quadrature over the dust latent as well (scheme is the builder's call).
   - Accuracy: every quadrature path is tested against a high-order reference, including tails; `check_component` runs the same test for user components. Node counts are the builder's call, chosen by those tests.
   - The selection normalization uses the same machinery.

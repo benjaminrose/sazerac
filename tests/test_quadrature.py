@@ -3,20 +3,28 @@
 ``builder.DEFAULT_NODES = 32``: the smallest n in {8, 12, 16, 24, 32} for which every
 reference test below passes at atol 1e-6. Nodes sit on the joint Gaussian conditional
 of the quadrature latents given all of the SN's data (shifts linearized about each
-latent's prior-times-own-measurement mean). Max abs logp error per test (2026-12-20):
+latent's prior-times-own-measurement mean). A latent with kinks (the second
+broken-linear one: c, slopes 2.5 and 4.0, break 0.05) uses n Gauss-Legendre nodes on
+each piece of +-10 proposal sigmas between its kinks instead of n Gauss-Hermite nodes.
+Max abs logp error per test (2026-12-20):
 
-==================  =======  =======  =======  =======  =======
-test                n=8      n=12     n=16     n=24     n=32
-==================  =======  =======  =======  =======  =======
-x1_err=0.02         2.5e-13  2.5e-13  2.5e-13  2.5e-13  2.5e-13
-x1_err=0.2          8.1e-10  2.5e-13  2.5e-13  2.5e-13  2.5e-13
-x1_err=2.0          1.3e-02  5.5e-04  1.9e-06  2.3e-07  1.0e-09
-two quadratic       1.7e-09  6.5e-13  2.5e-13  2.4e-13  2.4e-13
-two quadratic wide  2.6e-03  5.0e-04  1.4e-04  7.3e-06  5.8e-07
-broken + quadratic  2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
-==================  =======  =======  =======  =======  =======
+===================  =======  =======  =======  =======  =======
+test                 n=8      n=12     n=16     n=24     n=32
+===================  =======  =======  =======  =======  =======
+x1_err=0.02          2.5e-13  2.5e-13  2.5e-13  2.5e-13  2.5e-13
+x1_err=0.2           8.1e-10  2.5e-13  2.5e-13  2.5e-13  2.5e-13
+x1_err=2.0           1.3e-02  5.5e-04  1.9e-06  2.3e-07  1.0e-09
+two quadratic        2.5e-09  9.7e-13  2.5e-13  2.4e-13  2.5e-13
+two quadratic wide   1.3e-03  1.7e-04  3.8e-05  2.3e-06  2.2e-07
+broken + quadratic   2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
+two broken           6.2e-01  9.6e-02  1.0e-02  2.4e-05  9.3e-09
+two broken c_err=.3  7.3e-01  1.1e-01  1.5e-02  7.7e-06  8.7e-08
+===================  =======  =======  =======  =======  =======
 
-"two quadratic wide" (x1 and c errors 10x the defaults) sets the count.
+"two quadratic wide" (x1 and c errors 10x the defaults) and both "two broken" cases
+need n=32. A range of +-8 sigmas fails c_err=.3 at n=24 (9.4e-6); +-6 sigmas has a
+truncation floor near 6.5e-7.
+
 Not tested (no failing tests): with x1 curvature 0.1 and x1_err=2.0 the integrand is
 bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
 2.9e-7 at n=48, 3.3e-9 at n=64.
@@ -39,10 +47,16 @@ from sazerac.builder import DEFAULT_NODES, Latent, build_model, marginal_logp
 from sazerac.populations import Normal
 from sazerac.quadrature import gauss_hermite
 from sazerac.spec import model_from_spec, model_to_spec
-from sazerac.standardizations import BrokenLinear, Linear, Quadratic
+from sazerac.standardizations import (
+    BrokenLinear,
+    BrokenLinearShift,
+    Linear,
+    Quadratic,
+)
 
 X1_CURV, C_CURV = 0.05, 3.0
 S_LO, S_HI, BREAK = -0.1, -0.25, 0.5
+C_LO, C_HI, C_BREAK = 2.5, 4.0, 0.05
 QUAD_TRUTH = {**TRUTH, "x1_curvature": 0.05}
 
 # Log integrand over latent values u of shape (..., n_latent), returning shape (...).
@@ -116,25 +130,32 @@ def log_integral_1d(logf: LogDensity, lo: float, hi: float) -> float:
 
 
 def log_integral_2d(
-    logf: LogDensity, box: tuple, x_points: tuple[float, ...] = ()
+    logf: LogDensity,
+    box: tuple,
+    x_points: tuple[float, ...] = (),
+    y_points: tuple[float, ...] = (),
 ) -> float:
     (xlo, xhi), (ylo, yhi) = box
     gx, gy = np.meshgrid(np.linspace(xlo, xhi, 301), np.linspace(ylo, yhi, 301))
     scale = float(logf(np.stack([gx, gy], axis=-1)).max())
     points = [p for p in x_points if xlo < p < xhi]
+    inner_points = [p for p in y_points if ylo < p < yhi] or None
 
     def inner(x: float) -> float:
         val, _ = integrate.quad(
             lambda y: np.exp(logf(np.array([x, y])) - scale),
             ylo,
             yhi,
+            points=inner_points,
             epsabs=1e-13,
             epsrel=1e-12,
             limit=200,
         )
         return val
 
-    if points:  # dblquad cannot take break points, so nest quad explicitly.
+    if (
+        points or inner_points
+    ):  # dblquad cannot take break points, so nest quad explicitly.
         val, _ = integrate.quad(
             inner, xlo, xhi, points=points, epsabs=1e-12, epsrel=1e-11, limit=200
         )
@@ -184,11 +205,20 @@ def two_latent_reference(
     data: SNData,
     x1_shift: Callable[[np.ndarray], np.ndarray],
     x1_points: tuple[float, ...],
+    c_shift: Callable[[np.ndarray], np.ndarray] | None = None,
+    c_points: tuple[float, ...] = (),
 ) -> np.ndarray:
-    """Integrate u_x1 and u_c directly against the forward shifts and densities."""
+    """Integrate u_x1 and u_c directly against the forward shifts and densities.
+
+    ``c_shift`` defaults to the quadratic c shift at ``C_CURV``.
+    """
     t = TRUTH
     mu = distmod(data)
-    c_shift = Quadratic()
+    if c_shift is None:
+
+        def c_shift(u: np.ndarray) -> np.ndarray:
+            return Quadratic().magnitude_shift(u, slope=t["c_slope"], curvature=C_CURV)
+
     out = []
     for i in range(data.n_sn):
         o = data.values[i]
@@ -198,7 +228,7 @@ def two_latent_reference(
         def logf(u: np.ndarray, i: int = i, o: np.ndarray = o, cov=cov) -> np.ndarray:
             u1, u2 = u[..., 0], u[..., 1]
             m = mu[i] + t["M_B"] + x1_shift(u1)
-            m = m + c_shift.magnitude_shift(u2, slope=t["c_slope"], curvature=C_CURV)
+            m = m + c_shift(u2)
             mean = np.stack([m, u1, u2], axis=-1)
             prior = norm_logpdf(u1, t["x1_mu"], t["x1_sigma"])
             prior = prior + norm_logpdf(u2, t["c_mu"], t["c_sigma"])
@@ -208,7 +238,7 @@ def two_latent_reference(
             bounds(o, data.covariance[i], 1, t["x1_mu"], t["x1_sigma"]),
             bounds(o, data.covariance[i], 2, t["c_mu"], t["c_sigma"]),
         )
-        out.append(log_integral_2d(logf, box, x1_points))
+        out.append(log_integral_2d(logf, box, x1_points, c_points))
     return np.array(out)
 
 
@@ -256,6 +286,31 @@ def broken_quadratic_case(n: int) -> np.ndarray:
         return broken.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
 
     return np.abs(got - two_latent_reference(data, x1_shift, (BREAK,)))
+
+
+def two_broken_case(n: int, c_err: float = ERRORS["c"]) -> np.ndarray:
+    # x1 is the closed-form broken latent; the second (c) goes through quadrature.
+    data = dataset(4, seed=17, c_err=c_err)
+    vals = values(
+        x1_slope_low_angle=np.arctan(S_LO),
+        x1_slope_high_angle=np.arctan(S_HI),
+        c_slope_low_angle=np.arctan(C_LO),
+        c_slope_high_angle=np.arctan(C_HI),
+    )
+    del vals["x1_slope_angle"], vals["c_slope_angle"]
+    th = theory(BrokenLinear(break_point=BREAK), BrokenLinear(break_point=C_BREAK))
+    got = model_logp(data, th, vals, n)
+    x1_broken = BrokenLinear(break_point=BREAK)
+    c_broken = BrokenLinear(break_point=C_BREAK)
+
+    def x1_shift(u: np.ndarray) -> np.ndarray:
+        return x1_broken.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
+
+    def c_shift(u: np.ndarray) -> np.ndarray:
+        return c_broken.magnitude_shift(u, slope_low=C_LO, slope_high=C_HI)
+
+    ref = two_latent_reference(data, x1_shift, (BREAK,), c_shift, (C_BREAK,))
+    return np.abs(got - ref)
 
 
 def test_gauss_hermite_integrates_normal_moments():
@@ -336,6 +391,83 @@ def test_quadrature_zero_curvature_equals_linear():
         rtol=0,
         atol=1e-9,
     )
+
+
+@pytest.mark.parametrize("c_err", [ERRORS["c"], 0.3])
+def test_second_broken_linear_matches_reference(c_err):
+    # Quadrature splits at the c break; see the module docstring.
+    assert two_broken_case(DEFAULT_NODES, c_err=c_err).max() < 1e-6
+
+
+@pytest.mark.parametrize("b", [10.0, -10.0])
+def test_second_break_far_in_tail_equals_linear(b):
+    data = dataset(6, seed=19)
+    th = theory(BrokenLinear(break_point=BREAK), BrokenLinear())
+    model = Sazerac(data, th, FlatLambdaCDM()).model
+    # Below a far break the c shift is C_LO u; above it C_HI u + (C_LO - C_HI) b, so
+    # M_B absorbs the constant and the reference is linear c at TRUTH's M_B.
+    slope, offset = (C_LO, 0.0) if b > 0 else (C_HI, (C_LO - C_HI) * b)
+    vals = values(
+        x1_slope_low_angle=np.arctan(S_LO),
+        x1_slope_high_angle=np.arctan(S_HI),
+        c_slope_low_angle=np.arctan(C_LO),
+        c_slope_high_angle=np.arctan(C_HI),
+        c_break_point=b,
+        M_B=TRUTH["M_B"] - offset,
+    )
+    del vals["x1_slope_angle"], vals["c_slope_angle"]
+    got = obs_logp(model, vals)
+    assert np.all(np.isfinite(model.compile_dlogp()(to_point(model, vals))))
+    lin = theory(BrokenLinear(break_point=BREAK), Linear())
+    ref_vals = values(
+        x1_slope_low_angle=np.arctan(S_LO),
+        x1_slope_high_angle=np.arctan(S_HI),
+        c_slope_angle=np.arctan(slope),
+    )
+    del ref_vals["x1_slope_angle"]
+    ref = obs_logp(Sazerac(data, lin, FlatLambdaCDM()).model, ref_vals)
+    np.testing.assert_allclose(got, ref, rtol=0, atol=1e-6)
+
+
+def test_second_broken_gradient_through_break_matches_finite_difference():
+    data = dataset(5, seed=20, c_err=0.3)
+    theta = pt.dvector("theta")
+    broken = BrokenLinear()
+
+    def c_shift(u: pt.TensorVariable) -> pt.TensorVariable:
+        return broken.magnitude_shift(
+            u, slope_low=theta[7], slope_high=theta[8], break_point=theta[9]
+        )
+
+    x1 = Latent(theta[0], theta[1], BrokenLinearShift(theta[2], theta[3], theta[4]))
+    c = Latent(
+        theta[5],
+        theta[6],
+        BrokenLinearShift(theta[7], theta[8], theta[9]),
+        c_shift,
+        (theta[9],),
+    )
+    offset = pt.as_tensor(distmod(data)) + theta[10]
+    logp = pt.sum(
+        marginal_logp(
+            pt.as_tensor(data.values), data.covariance, offset, theta[11], [x1, c]
+        )
+    )
+    fn = pytensor.function([theta], [logp, pytensor.grad(logp, theta)])
+    # x1 (mu, sigma, low, high, break), c (mu, sigma, low, high, break), M_B, sigma_int
+    theta0 = np.array(
+        [0.1, 1.1, -0.1, -0.25, 0.4, 0.01, 0.12, 2.5, 4.0, 0.05, -19.3, 0.12]
+    )
+    _, grad = fn(theta0)
+    assert grad[9] != 0.0
+    h = 1e-5
+    fd = np.array(
+        [
+            (fn(theta0 + h * e)[0] - fn(theta0 - h * e)[0]) / (2 * h)
+            for e in np.eye(len(theta0))
+        ]
+    )
+    np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-5)
 
 
 def test_two_broken_linear_builds_finite():
