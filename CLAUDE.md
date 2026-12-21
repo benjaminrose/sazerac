@@ -63,7 +63,7 @@ Current limitations that matter when editing:
 
 ## Docs
 
-`docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra). `make docs` builds with `-W`, so any warning fails.
+`docs/` uses Sphinx + MyST + Furo. `docs/reference.md` holds one `automodule` block per public module; add new modules there. `docs/usage.md` is a placeholder until the CLI exists. Read the Docs builds on Python 3.13 via uv (`.readthedocs.yml`, `docs` extra) and publishes to https://sazerac.readthedocs.io, with a preview build on each pull request. `make docs` builds with `-W`, so any warning fails.
 
 ## Packaging
 
