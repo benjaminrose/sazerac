@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 - Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
 - GitHub Actions CI: `make check` on Python 3.12 to 3.14, wheel and sdist smoke tests, and CODEOWNERS.
 - `sazerac.priors`: declarative prior classes (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) with spec round-trip.
+- Spelling checks with codespell in `make check`, CI and a pre-commit hook; contributor guide rewritten for the current tooling.
 - Read the Docs badge and documentation link in the README.
 - `sazerac.components`, `sazerac.populations`, `sazerac.standardizations`: component interfaces, name registry with import-path user components, `Normal` population, and `Linear`, `BrokenLinear` and `Quadratic` standardizations.
 - `sazerac.cosmology`: sampled `FlatLambdaCDM` (in-graph distance modulus, Gauss-Legendre integral) and `Fixed` AstroPy cosmology; the old `LambdaCDM`, `wCDM`, `w0waCDM` wrappers are removed until design step 7.

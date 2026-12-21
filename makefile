@@ -15,7 +15,11 @@ test:## Run tests
 docs:## Build API docs (warnings are errors)
 	uv run --extra docs sphinx-build -W -b html docs docs/_build
 
-check:## Run format check, lint, mypy, tests and docs build
+spell:## Check spelling in code and prose
+	uv run codespell
+
+check:## Run spelling, format check, lint, mypy, tests and docs build
+	uv run codespell
 	uv run ruff format --check src tests scripts
 	uv run ruff check src tests scripts
 	uv run mypy
@@ -31,4 +35,4 @@ help:  ## Displays this message
 	@echo " "
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: help install update_install run test docs check
+.PHONY: help install update_install run test docs spell check

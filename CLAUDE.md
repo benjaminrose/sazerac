@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
 
-The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`.
+The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`. New future-work requests and deferred items go in GitHub issues (benjaminrose/sazerac), not in planning files.
 
 ## Commands
 
@@ -20,7 +20,8 @@ uv run pytest -m "not slow"                           # skip sampling tests (mar
 uv run pytest --cov=src --cov-report term-missing     # coverage
 uv run pytest -n 4                                    # parallel (pytest-xdist)
 uv run ruff format src tests && uv run ruff check src tests && uv run mypy
-make check                                            # format check, ruff, mypy, pytest, docs build
+make spell                                            # codespell (config in pyproject.toml; pre-commit hook in .pre-commit-config.yaml)
+make check                                            # codespell, format check, ruff, mypy, pytest, docs build
 make check PYTEST_ARGS='-m "not slow"'                # same, without slow tests
 make docs                                             # Sphinx build with warnings as errors
 ```

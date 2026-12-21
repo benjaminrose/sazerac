@@ -42,6 +42,7 @@ jax = [
     "numpyro",
 ]
 dev = [
+    "codespell>=2.4.3",
     "mypy>=2.5.0",
     "pytest>=8.3.5",
     "pytest-cov>=6.1.1",
@@ -59,6 +60,10 @@ docs = [
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.codespell]
+skip = "uv.lock,*.csv,.venv,_build,scratch,.git"
+check-hidden = true
 
 [tool.ruff]
 line-length = 88
