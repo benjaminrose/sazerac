@@ -2,6 +2,8 @@
 
 Status: approved 2026-12-19. **Revision 2 approved 2026-12-20:** nonlinear standardizations in v1 via hybrid marginalization (§5.2, §6, §7); analysis spec files and a CLI become a goal (§2, §5.8); Python support policy and PyPI distribution (§2, §3, §9); DES-SN5YR as the first target, with a shared outlier and contaminant component and a general selection component (§1, §5, §6, §8); build order updated (§10).
 
+**Revision 3 approved 2026-12-21:** model graph output moves from the v2 ideas into v1 (§5.5, §5.8, §5.10, §9, §10, §11, §13).
+
 ## 1. Intent
 
 Sazerac lets a user describe a Type Ia supernova cosmology analysis in astrophysical terms and handles the statistics. The user works with three objects (data, SN theory, cosmology) and selects components by their astrophysical meaning. Sazerac compiles those declarations into a correct hierarchical Bayesian model in PyMC: latent true values, mixtures and their marginalization, selection, systematics and cosmology sampling.
@@ -183,6 +185,7 @@ Marginalizing within one fit is preferred whenever possible.
 - `sample(...)` runs NUTS and returns `InferenceData` with posterior, sample stats, per-SN pointwise log-likelihood, optional prior and posterior predictive draws, and the serialized model description.
 - `summary()` shows the resolved model: components, parameters, priors, shared/own table.
 - `save()` / `load()`: results as NetCDF with the model description stored alongside, enough to rebuild the model.
+- `graph()` and `save_graph(path)`: the model graph of what is sampled, grouped by role (§5.10).
 - `simulate(params)`: draw a synthetic dataset from the declared model (for posterior predictive checks and self-consistency tests).
 - Plot helpers: corner plots of selected parameters; predictive-vs-observed histograms of m_B − μ(z), x1, c in redshift bins (Banana Split Fig. 1); binned Hubble residuals vs x1 and c (Figs. 2–3); per-SN population membership.
 
@@ -224,7 +227,7 @@ Model comparison between fits (for example 1, 2 and 3 modes):
 
 **Commands** (v1 set, see [OPEN] in §13):
 
-- `sazerac check SPEC`: validate the spec and the data together and print `summary()`, without sampling.
+- `sazerac check SPEC [--graph PATH]`: validate the spec and the data together and print `summary()`, without sampling; `--graph` also writes the model graph (§5.10).
 - `sazerac run SPEC [OPTIONS]`: build, sample, run diagnostics and write the run directory (details below).
 - `sazerac init TEMPLATE [PATH]`: write a template spec to edit; `sazerac init --list` lists templates (details below).
 - `sazerac compare RUN ...`: LOO comparison table across runs.
@@ -236,6 +239,7 @@ Model comparison between fits (for example 1, 2 and 3 modes):
 - The resolved spec: the input with every default filled in, so a later change to a default cannot change what an old spec meant.
 - Sazerac and key dependency versions, the random seed (generated and recorded when the spec gives none), and the SHA-256 of each data file.
 - The diagnostics report and a run log.
+- The model graph as `model.dot`, plus `model.svg` when the Graphviz `dot` program is available (§5.10).
 
 If a spec records a data file's SHA-256, a mismatch is an error.
 
@@ -265,6 +269,30 @@ Selection is a component per survey, because real selection is more than a magni
 
 - A host-only selection factor is dropped only for host covariates the populations are conditioned on (§5.2).
 - If selection depends on a host property the populations are not conditioned on, the builder refuses to drop it and says so; the user either conditions the populations on it or supplies a host-property distribution to normalize over.
+
+### 5.10 Model graph
+
+**Purpose.** The simplest way for a user to confirm that a spec builds the model they expect. The graph therefore shows the model that is sampled, not a hand-drawn picture of the intended one.
+
+**What it shows.** Nodes and edges come from PyMC's own graph of `Sazerac.model` (`pymc.model_graph`), so every sampled parameter, deterministic, data node and the likelihood node appear exactly as built, with their priors, dims and the `sn` plate. Sazerac adds labeled boxes that group nodes by role, using the builder's record of which component created each parameter:
+
+- Cosmology (`Om0`, and later w0, wa and the like).
+- Intrinsic SN (`M_B`, `sigma_int`).
+- For each observable: its population (`x1_mu`, `x1_sigma`) and its standardization (`x1_slope`, or `x1_slope_low`, `x1_slope_high`, `x1_break_point`), with angle parameters inside the box of the slope they define.
+- Data and likelihood (`observations`, `obs`).
+
+Later build steps add their own boxes: one per population and the non-Ia component (step 4), environment terms (step 5), selection and systematics nuisances (step 6). Each such step adds a test that its parameters land in the right box.
+
+**Interface.** `Sazerac.graph(**kwargs)` returns a `graphviz.Digraph`, which displays inline in Jupyter; keyword arguments pass through to PyMC (for example `var_names`). `Sazerac.save_graph(path)` chooses the format from the extension. `.dot` needs only the Python package; `.svg`, `.pdf` and `.png` need the Graphviz `dot` program, and a missing `dot` raises an error that names how to install it. Building the graph never samples.
+
+**What the graph cannot show.** Latent true values (x1, c) and μ(z) are not nodes, because the builder marginalizes the latents inside the likelihood (§6). The documentation says so and points to `summary()` for the full declaration.
+
+**Preconditions in the builder.**
+
+- `obs` gets a sampling function that draws from the declared generative model (latents from their populations, standardization shifts, intrinsic scatter, measurement noise). PyMC needs it to evaluate shapes for the graph, and it also provides prior and posterior predictive draws (§5.5), part of what `simulate()` needs.
+- The `observations` data node feeds `obs` as an input, so the data's connection to the likelihood is visible.
+
+**Deferred.** Named intermediate quantities (per-SN μ(z) + M_B, per-observable magnitude shifts) as Deterministics would show the process more directly, but each stores n_sn values per draw. Revisit after seeing the grouped graph on real models.
 
 ## 6. Statistical machinery the builder guarantees
 
@@ -322,7 +350,7 @@ Escape hatch: after `build()`, `.model` exposes the PyMC model for direct edits,
 
 ## 9. Tooling (precondition)
 
-Before model work: ruff and mypy in the dev dependencies with explicit `[tool.ruff]` and `[tool.mypy]` configuration; `[tool.pytest.ini_options]` with `testpaths`; existing ruff and mypy findings fixed; one make target running all three. Packaging is set up early so a later PyPI release is routine: complete `pyproject.toml` metadata (SPDX license expression, classifiers, URLs, author without email), lower-bound dependency ranges (exact pins only in `uv.lock`), a `py.typed` marker, a single-sourced version, `CITATION.cff` (with ORCID), `CHANGELOG.md` updated by every PR, and CI that runs the checks and test-installs the built wheel. The release workflow (tag-triggered, PyPI trusted publishing) is added at the first release. This is build step 1.
+Before model work: ruff and mypy in the dev dependencies with explicit `[tool.ruff]` and `[tool.mypy]` configuration; `[tool.pytest.ini_options]` with `testpaths`; existing ruff and mypy findings fixed; one make target running all three. Packaging is set up early so a later PyPI release is routine: complete `pyproject.toml` metadata (SPDX license expression, classifiers, URLs, author without email), lower-bound dependency ranges (exact pins only in `uv.lock`), the `graphviz` Python package as a core dependency for the model graph (§5.10; the `dot` program is a documented system requirement), a `py.typed` marker, a single-sourced version, `CITATION.cff` (with ORCID), `CHANGELOG.md` updated by every PR, and CI that runs the checks and test-installs the built wheel. The release workflow (tag-triggered, PyPI trusted publishing) is added at the first release. This is build step 1.
 
 ## 10. Build order
 
@@ -331,6 +359,7 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 1. **Tooling and packaging (§9).** Ruff, mypy, pytest config, `make check`, API reference docs, README, packaging metadata, CI. Plan: `.claude/plans/2026-12-19-plan1-foundation.md`.
 2. **Core interfaces.** Prior declarations; Population, Standardization and Cosmology interfaces; component registry and spec round-trip for priors and components; `SNData` core form (observables, per-SN covariance: full, diagonal or pairwise; validation) and generic constructor. Plan: plan 1.
 3. **Single population end to end.** `SNTheory` with shared-by-default properties and `summary()`; sampled flat ΛCDM with in-graph distance modulus matching AstroPy; builder with marginalized latents; linear, broken-linear and quadratic standardizations; `Sazerac` build, sample (nutpie) and convergence diagnostics; 15,000-SN CPU benchmark. Plan: plan 1.
+3b. **Model graph.** `obs` sampling function and the `observations` input (§5.10); `graph()` and `save_graph()` with role boxes for the step-3 components; tests that a known spec produces the expected nodes, edges and boxes. Plan: plan 2.
 4. **Mixtures and contaminants.** Multiple populations with shared/own resolution and per-population parameter names; Gaussian-mixture forms; log-sum-exp over populations and type; the non-Ia component with fitted fraction or calibrated type probability; `order_by` ordering (build fails without it for same-form populations); offset-prior opt-out; label-switching and collapse diagnostics; per-SN membership and type probabilities; LOO comparison.
 5. **Environment.** Host-dependent populations (binned and linear trends in host properties, host mass as a latent); `VaryWith` (survey, redshift bins, host-mass side); host-mass step with fitted location, uncertain mass side marginalized, Rigault et al. (2013) redshift decay; per-survey dispersion with simplex split; extra per-population dispersion.
 6. **Selection and systematics.** Selection component interface; host-dependent selection rules (§5.9); `ErfSelection` (closed form) and `TabulatedSelection` (numerical); normalization over the full mixture inside the pointwise likelihood; systematics nuisance parameters from supplied derivatives.
@@ -350,6 +379,7 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 - Results format: ArviZ `InferenceData` in NetCDF, with the model description stored alongside.
 - Extension math written in PyTensor.
 - Raw PyMC model exposed as an unsupported escape hatch.
+- Model graph built from PyMC's graph of the sampled model, grouped into role boxes by Sazerac; `graphviz` is a core dependency.
 - CLI built with click (already a dependency; `sphinx-click` documents it).
 - Resolved spec always written to the run directory; a seed is generated and recorded when none is given.
 - The current `SNTheory`/`Sazerac` API is replaced.
@@ -368,6 +398,8 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 
 ## 13. Open
 
+- Resolved (rev. 3): `graphviz` is a core dependency, since the graph is a routine check.
+- Resolved (rev. 3): when `dot` is missing, `sazerac run` writes `model.dot` and warns; it does not fail.
 - Resolved (rev. 2): spec files are YAML (adds PyYAML).
 - Resolved (rev. 2): specs may reference user components by import path (`mypkg.dust:MyDust`); `check` lists every non-built-in component a spec will import.
 - Resolved (rev. 2): v1 commands are `check`, `run`, `init`, `compare` and `plot`.

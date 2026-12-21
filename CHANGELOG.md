@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Design revision 3: model graph output (`graph()`, `save_graph()`) planned for v1 as build step 3b.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
 - README rewritten as user-facing documentation.
 - Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
