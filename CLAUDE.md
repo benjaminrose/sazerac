@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
 
-The approved design is `.claude/design/2026-12-19-sazerac-design.md`; its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`. New future-work requests and deferred items go in GitHub issues (benjaminrose/sazerac), not in planning files.
+The approved design is `.claude/design/2026-12-19-sazerac-design.md` (revision 3 adds the model graph, §5.10, as build step 3b); its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`. New future-work requests and deferred items go in GitHub issues (benjaminrose/sazerac), not in planning files.
 
 ## Commands
 
