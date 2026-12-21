@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph.
 - Design revision 3: model graph output (`graph()`, `save_graph()`) planned for v1 as build step 3b.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
 - README rewritten as user-facing documentation.
