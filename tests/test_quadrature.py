@@ -4,8 +4,10 @@
 reference test below passes at atol 1e-6. Nodes sit on the joint Gaussian conditional
 of the quadrature latents given all of the SN's data (shifts linearized about each
 latent's prior-times-own-measurement mean). A latent with kinks (the second
-broken-linear one: c, slopes 2.5 and 4.0, break 0.05) uses n Gauss-Legendre nodes on
-each piece of +-10 proposal sigmas between its kinks instead of n Gauss-Hermite nodes.
+broken-linear one: c, slopes 2.5 and 4.0, break 0.05, unless stated) uses n
+Gauss-Legendre nodes on each piece between its kinks, on a window of +-10 sds of that
+piece's own linearized conditional, instead of n Gauss-Hermite nodes. "contrast a/b"
+rows use c slopes a/b, c_err 0.3 and four SNe pushed across the break.
 Max abs logp error per test (2026-12-20):
 
 ===================  =======  =======  =======  =======  =======
@@ -18,12 +20,15 @@ two quadratic        2.5e-09  9.7e-13  2.5e-13  2.4e-13  2.5e-13
 two quadratic wide   1.3e-03  1.7e-04  3.8e-05  2.3e-06  2.2e-07
 broken + quadratic   2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
 two broken           6.2e-01  9.6e-02  1.0e-02  2.4e-05  9.3e-09
-two broken c_err=.3  7.3e-01  1.1e-01  1.5e-02  7.7e-06  8.7e-08
+two broken c_err=.3  5.8e-02  1.1e-02  5.0e-04  1.1e-07  4.8e-10
+contrast 4.0/1.0     1.1e-01  2.2e-02  7.4e-04  1.5e-07  2.2e-10
+contrast 1.0/4.0     2.3e-01  6.4e-02  2.7e-03  8.8e-06  6.9e-10
+contrast 5.75/0.3    1.1e-01  1.8e-03  3.2e-04  3.2e-08  2.1e-10
+contrast 0.3/5.75    2.6e-01  6.0e-02  1.3e-03  8.8e-06  2.2e-10
 ===================  =======  =======  =======  =======  =======
 
-"two quadratic wide" (x1 and c errors 10x the defaults) and both "two broken" cases
-need n=32. A range of +-8 sigmas fails c_err=.3 at n=24 (9.4e-6); +-6 sigmas has a
-truncation floor near 6.5e-7.
+"two quadratic wide" (x1 and c errors 10x the defaults), "two broken" and two of the
+"contrast" rows need n=32.
 
 Not tested (no failing tests): with x1 curvature 0.1 and x1_err=2.0 the integrand is
 bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
@@ -51,12 +56,15 @@ from sazerac.standardizations import (
     BrokenLinear,
     BrokenLinearShift,
     Linear,
+    LinearShift,
     Quadratic,
 )
 
 X1_CURV, C_CURV = 0.05, 3.0
 S_LO, S_HI, BREAK = -0.1, -0.25, 0.5
 C_LO, C_HI, C_BREAK = 2.5, 4.0, 0.05
+# Reachable under the TanAngle(-1.4, 1.4) slope prior (tan 1.4 = 5.798).
+CONTRAST_SLOPES = [(4.0, 1.0), (1.0, 4.0), (5.75, 0.3), (0.3, 5.75)]
 QUAD_TRUTH = {**TRUTH, "x1_curvature": 0.05}
 
 # Log integrand over latent values u of shape (..., n_latent), returning shape (...).
@@ -153,9 +161,8 @@ def log_integral_2d(
         )
         return val
 
-    if (
-        points or inner_points
-    ):  # dblquad cannot take break points, so nest quad explicitly.
+    # dblquad cannot take break points, so nest quad explicitly when there are any.
+    if points or inner_points:
         val, _ = integrate.quad(
             inner, xlo, xhi, points=points, epsabs=1e-12, epsrel=1e-11, limit=200
         )
@@ -288,14 +295,27 @@ def broken_quadratic_case(n: int) -> np.ndarray:
     return np.abs(got - two_latent_reference(data, x1_shift, (BREAK,)))
 
 
-def two_broken_case(n: int, c_err: float = ERRORS["c"]) -> np.ndarray:
+def two_broken_case(
+    n: int,
+    c_err: float = ERRORS["c"],
+    c_slopes: tuple[float, float] = (C_LO, C_HI),
+    far_side: bool = False,
+) -> np.ndarray:
     # x1 is the closed-form broken latent; the second (c) goes through quadrature.
-    data = dataset(4, seed=17, c_err=c_err)
+    c_lo, c_hi = c_slopes
+    data = dataset(6 if far_side else 4, seed=17, c_err=c_err)
+    if far_side:
+        # Push m_B so the c that explains it lies across the break from c's prior and
+        # own measurement (both near 0): above it for two SNe, below it for two.
+        mag = data.table["m_B"]
+        for i, du in ((0, 0.3), (1, 0.6), (2, -0.3), (3, -0.6)):
+            mag[i] += c_hi * du if du > 0 else c_lo * du
+        data = SNData(data.table, ["m_B", "x1", "c"], data.covariance)
     vals = values(
         x1_slope_low_angle=np.arctan(S_LO),
         x1_slope_high_angle=np.arctan(S_HI),
-        c_slope_low_angle=np.arctan(C_LO),
-        c_slope_high_angle=np.arctan(C_HI),
+        c_slope_low_angle=np.arctan(c_lo),
+        c_slope_high_angle=np.arctan(c_hi),
     )
     del vals["x1_slope_angle"], vals["c_slope_angle"]
     th = theory(BrokenLinear(break_point=BREAK), BrokenLinear(break_point=C_BREAK))
@@ -307,7 +327,7 @@ def two_broken_case(n: int, c_err: float = ERRORS["c"]) -> np.ndarray:
         return x1_broken.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
 
     def c_shift(u: np.ndarray) -> np.ndarray:
-        return c_broken.magnitude_shift(u, slope_low=C_LO, slope_high=C_HI)
+        return c_broken.magnitude_shift(u, slope_low=c_lo, slope_high=c_hi)
 
     ref = two_latent_reference(data, x1_shift, (BREAK,), c_shift, (C_BREAK,))
     return np.abs(got - ref)
@@ -399,6 +419,13 @@ def test_second_broken_linear_matches_reference(c_err):
     assert two_broken_case(DEFAULT_NODES, c_err=c_err).max() < 1e-6
 
 
+@pytest.mark.parametrize("c_slopes", CONTRAST_SLOPES)
+def test_second_broken_linear_slope_contrast(c_slopes):
+    # Strongly different slopes make the target wider than or shifted from the proposal.
+    err = two_broken_case(DEFAULT_NODES, c_err=0.3, c_slopes=c_slopes, far_side=True)
+    assert err.max() < 1e-6
+
+
 @pytest.mark.parametrize("b", [10.0, -10.0])
 def test_second_break_far_in_tail_equals_linear(b):
     data = dataset(6, seed=19)
@@ -427,6 +454,74 @@ def test_second_break_far_in_tail_equals_linear(b):
     del ref_vals["x1_slope_angle"]
     ref = obs_logp(Sazerac(data, lin, FlatLambdaCDM()).model, ref_vals)
     np.testing.assert_allclose(got, ref, rtol=0, atol=1e-6)
+
+
+def test_logp_continuous_as_break_crosses_window_edge():
+    # One broken-linear c integrated by quadrature (no marginal_form) against its own
+    # closed form, with the break just inside and just outside each piece's window.
+    data = dataset(3, seed=21, c_err=0.3)
+    t = TRUTH
+    lo_slope, hi_slope = 5.8, 0.3
+    b = pt.dscalar("b")
+    broken = BrokenLinear()
+
+    def c_latent(quadrature: bool) -> Latent:
+        shift = BrokenLinearShift(lo_slope, hi_slope, b)
+        if not quadrature:
+            return Latent(t["c_mu"], t["c_sigma"], shift)
+
+        def magnitude(u: pt.TensorVariable) -> pt.TensorVariable:
+            return broken.magnitude_shift(
+                u, slope_low=lo_slope, slope_high=hi_slope, break_point=b
+            )
+
+        return Latent(t["c_mu"], t["c_sigma"], None, magnitude, (b,))
+
+    x1 = Latent(t["x1_mu"], t["x1_sigma"], LinearShift(t["x1_slope"]))
+    offset = pt.as_tensor(distmod(data) + t["M_B"])
+    o = pt.as_tensor(data.values)
+    fns = [
+        pytensor.function(
+            [b],
+            marginal_logp(
+                o, data.covariance, offset, t["sigma_int"], [x1, c_latent(quad)]
+            ),
+        )
+        for quad in (True, False)
+    ]
+
+    # Exact conditional of u_c on each piece (its own slope). The window is
+    # clip(mean, piece) +- 10 sd, so it switches at b = mean + 10 sd on the low piece
+    # and at b = mean - 10 sd on the high piece, whose shift hi u + (lo - hi) b makes
+    # its mean linear in b: mean = m0 - (lo - hi) b g, solved for b below.
+    a_x = np.array([t["x1_slope"], 1.0, 0.0])
+    e0 = np.array([1.0, 0.0, 0.0])
+    edges = []
+    for i in range(data.n_sn):
+        cov = data.covariance[i] + t["x1_sigma"] ** 2 * np.outer(a_x, a_x)
+        cov[0, 0] += t["sigma_int"] ** 2
+        prec_r = np.linalg.inv(cov)
+        base = np.array(
+            [distmod(data)[i] + t["M_B"] + t["x1_slope"] * t["x1_mu"], t["x1_mu"], 0.0]
+        )
+        for slope in (lo_slope, hi_slope):
+            beta = np.array([slope, 0.0, 1.0])
+            lam = 1 / t["c_sigma"] ** 2 + beta @ prec_r @ beta
+            resid = data.values[i] - base
+            m0 = (t["c_mu"] / t["c_sigma"] ** 2 + beta @ prec_r @ resid) / lam
+            sd = 1 / np.sqrt(lam)
+            if slope == lo_slope:
+                edges.append(m0 + 10 * sd)
+            else:
+                g = beta @ prec_r @ e0 / lam
+                edges.append((m0 - 10 * sd) / (1 + (lo_slope - hi_slope) * g))
+    for edge in edges:
+        for bb in (edge - 1e-7, edge + 1e-7):
+            got, ref = fns[0](bb), fns[1](bb)
+            np.testing.assert_allclose(got, ref, rtol=0, atol=1e-6)
+        # No jump: across the edge, quadrature changes exactly as the closed form does.
+        jump = [f(edge + 1e-7) - f(edge - 1e-7) for f in fns]
+        np.testing.assert_allclose(jump[0], jump[1], rtol=0, atol=1e-8)
 
 
 def test_second_broken_gradient_through_break_matches_finite_difference():

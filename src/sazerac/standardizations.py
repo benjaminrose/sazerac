@@ -51,7 +51,8 @@ class Standardization(Component, abstract=True):
     def kinks(self, **params: TensorLike) -> tuple[TensorLike, ...]:
         """Return true values where ``magnitude_shift`` is not smooth (default none).
 
-        Numerical integration splits at these points, so a shift with one must list it.
+        Each kink is a scalar shared by all SNe and may be a graph variable (sampled).
+        Used only when the latent is integrated numerically, which splits there.
         """
         return ()
 

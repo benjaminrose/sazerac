@@ -34,10 +34,13 @@ __all__ = [
 ]
 
 _LOG_2PI = math.log(2.0 * math.pi)
-# Half-width, in proposal standard deviations, of the range split at kinks.
+# Half-width, in standard deviations of a piece's own conditional, of its window.
 _KINK_RANGE = 10.0
+# Linearization points stay this far inside a piece, so the slope is the piece's own.
+_KINK_EPS = 1e-6
 DEFAULT_NODES = 32
-"""Gauss-Hermite nodes per numerically integrated latent (set by the accuracy tests)."""
+"""Quadrature nodes per numerically integrated latent, or per piece between its kinks
+(set by the accuracy tests in ``tests/test_quadrature.py``)."""
 
 
 @dataclass(frozen=True)
@@ -209,11 +212,13 @@ def _proposal(
     sigma_int: TensorVariable,
     latents: Sequence[Latent],
     quad: Sequence[int],
+    piece: Mapping[int, tuple[Any, Any]] | None = None,
 ) -> tuple[TensorVariable, TensorVariable, TensorVariable]:
     """Return the joint Gaussian conditional of the ``quad`` latents given an SN's data.
 
     Returns the mean (n_sn, Q), the lower Cholesky factor L of the covariance
-    (n_sn, Q, Q) and log det L (n_sn,).
+    (n_sn, Q, Q) and log det L (n_sn,). ``piece`` maps a latent to (low, high) bounds
+    that its linearization point is kept inside.
     """
     d = len(latents) + 1
     e0 = _unit(d, 0)
@@ -238,6 +243,9 @@ def _proposal(
         var_meas = cov[:, k + 1, k + 1]
         prec = 1.0 / lat.sigma**2 + 1.0 / var_meas
         u0 = (lat.mean / lat.sigma**2 + o[:, k + 1] / var_meas) / prec
+        if piece is not None and k in piece:
+            low, high = piece[k]
+            u0 = pt.clip(u0, low + _KINK_EPS, high - _KINK_EPS)
         shift0 = lat.magnitude_shift(u0)
         d_shift: Any = pytensor.grad(pt.sum(shift0), u0)
         alpha = alpha + (shift0 - d_shift * u0)[:, None] * e0
@@ -274,8 +282,8 @@ def marginal_logp(
 
     ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
-    A latent with kinks (such as a second broken-linear one) is split at them, with
-    Gauss-Legendre nodes on each piece of +-10 proposal sigmas.
+    A latent with kinks (such as a second broken-linear one) is split at them; each
+    piece gets Gauss-Legendre nodes on +-10 sds of its own linearized conditional.
     """
     broken = [
         k for k, lat in enumerate(latents) if isinstance(lat.shift, BrokenLinearShift)
@@ -292,6 +300,23 @@ def marginal_logp(
     # time so a kink in u_q is a cut in x_q given the earlier x. Log-weights carry the
     # exact prior-to-proposal density ratio, so this is quadrature of the true integral.
     mean, chol, log_det = _proposal(o, cov, offset, sigma_int, latents, quad)
+    # For a latent with kinks: its pieces (low, high) in u and, per piece, the joint
+    # conditional linearized with that piece's own slope.
+    pieces: dict[int, list[tuple[Any, Any]]] = {}
+    piece_proposals: dict[int, list[tuple[Any, Any]]] = {}
+    for k in quad:
+        if not latents[k].kinks:
+            continue
+        cuts = [pt.as_tensor(c, dtype="float64") for c in latents[k].kinks]
+        if len(cuts) > 1:
+            ordered = pt.sort(pt.stack(cuts))
+            cuts = [ordered[i] for i in range(len(cuts))]
+        ends = [pt.as_tensor(-np.inf), *cuts, pt.as_tensor(np.inf)]
+        pieces[k] = list(zip(ends[:-1], ends[1:], strict=True))
+        piece_proposals[k] = [
+            _proposal(o, cov, offset, sigma_int, latents, quad, {k: p})[:2]
+            for p in pieces[k]
+        ]
     x_gh, logw_gh = gauss_hermite(n_quadrature)
     gh_term = logw_gh + 0.5 * x_gh**2 + 0.5 * _LOG_2PI  # log of w e^{x^2/2} sqrt(2 pi)
     x_gl, w_gl = np.polynomial.legendre.leggauss(n_quadrature)
@@ -309,16 +334,38 @@ def marginal_logp(
             x_q = pt.as_tensor(x_gh)[None, None, :]
             term = pt.as_tensor(gh_term)[None, None, :]
         else:
-            # Gauss-Legendre on each piece of [-R, R] (proposal units) between kinks.
-            cuts = pt.stack([pt.as_tensor(c, dtype="float64") for c in lat.kinks])
-            if len(lat.kinks) > 1:
-                cuts = pt.sort(cuts)
-            t = pt.clip((cuts - centre[..., None]) / scale, -_KINK_RANGE, _KINK_RANGE)
-            edge = pt.full((n_sn, g, 1), _KINK_RANGE)
-            bounds = pt.concatenate([-edge, t, edge], axis=-1)
-            half = (bounds[..., 1:] - bounds[..., :-1]) / 2
-            mid = (bounds[..., 1:] + bounds[..., :-1]) / 2
-            # (n_sn, G, segments * nodes); an empty piece gets a negligible weight.
+            # Each piece between kinks gets Gauss-Legendre nodes on a window of
+            # +-_KINK_RANGE sds of its own conditional (slope of that piece), centred
+            # on its mean clipped into the piece, so a target that is wider than or
+            # shifted from the proposal is still covered and resolved.
+            u_prev = [
+                mean[:, r, None]
+                + sum((chol[:, r, s, None] * xs[s] for s in range(r + 1)), 0.0)
+                for r in range(q)
+            ]
+            lows, highs = [], []
+            for (p_low, p_high), (p_mean, p_chol) in zip(
+                pieces[k], piece_proposals[k], strict=True
+            ):
+                z: list[Any] = []
+                for r in range(q):  # condition the piece's Gaussian on earlier u
+                    acc = u_prev[r] - p_mean[:, r, None]
+                    acc = acc - sum(
+                        (p_chol[:, r, s, None] * z[s] for s in range(r)), 0.0
+                    )
+                    z.append(acc / p_chol[:, r, r, None])
+                p_centre = p_mean[:, q, None] + sum(
+                    (p_chol[:, q, r, None] * z[r] for r in range(q)), pt.zeros((1, 1))
+                )
+                p_sd = p_chol[:, q, q, None]
+                c = pt.clip(p_centre, p_low, p_high)
+                lows.append(pt.maximum(p_low, c - _KINK_RANGE * p_sd))
+                highs.append(pt.minimum(p_high, c + _KINK_RANGE * p_sd))
+            lo = (pt.stack(lows, axis=-1) - centre[..., None]) / scale
+            hi = (pt.stack(highs, axis=-1) - centre[..., None]) / scale
+            half = pt.broadcast_to((hi - lo) / 2, (n_sn, g, len(lows)))
+            mid = pt.broadcast_to((hi + lo) / 2, (n_sn, g, len(lows)))
+            # (n_sn, G, pieces * nodes); an empty window gets a negligible weight.
             x_q = (mid[..., None] + half[..., None] * x_gl).reshape((n_sn, g, -1))
             log_half = pt.log(pt.maximum(half, 1e-300))
             term = (log_half[..., None] + np.log(w_gl)).reshape((n_sn, g, -1))
