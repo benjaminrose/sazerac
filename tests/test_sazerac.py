@@ -13,13 +13,22 @@ from astropy.table import Table
 from scipy import integrate, stats
 from synthetic import TRUTH, make_single_population
 
-from sazerac import FlatLambdaCDM, Sazerac, SNData, SNPopulation, SNTheory
+from sazerac import (
+    FlatLambdaCDM,
+    Sazerac,
+    SNData,
+    SNPopulation,
+    SNTheory,
+    components,
+    priors,
+)
+from sazerac.builder import parameter_priors
 from sazerac.diagnostics import (
     ConvergenceReport,
     ConvergenceWarning,
     check_convergence,
 )
-from sazerac.populations import Normal
+from sazerac.populations import GaussianForm, Normal, Population
 from sazerac.spec import model_from_spec, model_to_spec
 from sazerac.standardizations import (
     BrokenLinear,
@@ -299,6 +308,42 @@ def test_multiple_populations_raise():
             SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
             FlatLambdaCDM(),
         )
+
+
+def test_colliding_parameter_names_raise():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class SlopeWidth(Population):
+            """A normal population whose width parameter is named ``slope``."""
+
+            params = {"mu": priors.Normal(0.0, 1.0), "slope": priors.HalfNormal(1.0)}
+
+            def form(self, **params: pt.TensorVariable) -> GaussianForm:
+                return GaussianForm(mean=params["mu"], sigma=params["slope"])
+
+            def draw(
+                self, rng: np.random.Generator, size: int, **params: float
+            ) -> np.ndarray:
+                return rng.normal(params["mu"], params["slope"], size)
+
+        theory = SNTheory(distributions={"x1": SlopeWidth()}, slopes={"x1": Linear()})
+        with pytest.raises(ValueError, match=r"'x1_slope'.*SlopeWidth.*Linear"):
+            parameter_priors(theory, FlatLambdaCDM())
+    finally:
+        components._restore_registry(snapshot)
+
+
+def test_cosmology_parameter_colliding_with_global_raises():
+    cosmo = FlatLambdaCDM()
+    clash = type(
+        "ClashCosmology",
+        (),
+        {"resolved_priors": lambda self: {"M_B": priors.Normal(0.0, 1.0)}},
+    )()
+    with pytest.raises(ValueError, match=r"'M_B'.*absolute magnitude.*ClashCosmology"):
+        parameter_priors(tripp(), clash)
+    assert "Om0" in parameter_priors(tripp(), cosmo)
 
 
 def test_summary_lists_parameters_and_cosmology():
