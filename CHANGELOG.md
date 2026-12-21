@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - README rewritten as user-facing documentation.
 - Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
 - GitHub Actions CI: `make check` on Python 3.12 to 3.14, wheel and sdist smoke tests, and CODEOWNERS.
+- `sazerac.priors`: declarative prior classes (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) with spec round-trip.
 
 ### Changed
 

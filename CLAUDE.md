@@ -39,6 +39,8 @@ Three input objects are combined by `Sazerac` into a single `pymc.Model`:
 - `SNTheory` (`sntheory.py`): three parallel lists, one entry per standardization variable: `variables` (data column names), `standardization` (`"linear" | "step" | "broken linear"`) and `populations` (`"normal" | "skewed normal"`). Allowed values live in the module-level `_standardizations` and `_obs_parent_populations` lists.
 - `Cosmology` (`cosmology.py`): wraps an AstroPy cosmology instance plus `cosmo_vars`, the parameter names intended to be sampled. Subclasses (`FlatLambdaCDM`, `LambdaCDM`, `wCDM`, `w0waCDM`) forward kwargs to the AstroPy constructor.
 
+- `priors.py`: frozen, validated prior declarations (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) that build PyMC variables via `to_pymc(name, dims)` inside a `pm.Model`; `to_spec()`/`from_spec()` round-trip them as JSON-safe dicts. `TanAngle` makes `name_angle ~ Uniform` and a `tan` Deterministic. Not yet used by the combiner.
+
 `Sazerac._update_model()` (`sazerac.py`) builds the model and is re-run whenever the `sntheory` or `cosmology` property is set:
 
 1. Global priors: absolute magnitude `M'_0` and intrinsic scatter `σ`.

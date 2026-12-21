@@ -27,3 +27,10 @@
 .. automodule:: sazerac.cosmology
    :members:
 ```
+
+## sazerac.priors
+
+```{eval-rst}
+.. automodule:: sazerac.priors
+   :members:
+```
