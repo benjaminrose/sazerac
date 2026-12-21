@@ -1,4 +1,8 @@
-"""Standardization relations that shift magnitudes by latent true values."""
+"""Standardization relations that shift magnitudes by latent true values.
+
+Two ``BrokenLinear`` standardizations in one model are accurate but comparatively slow;
+see the Performance section of the usage guide.
+"""
 
 from __future__ import annotations
 

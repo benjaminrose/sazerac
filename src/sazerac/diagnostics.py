@@ -8,11 +8,20 @@ import arviz_stats
 import numpy as np
 import xarray
 
-__all__ = ["ConvergenceReport", "ConvergenceWarning", "check_convergence"]
+__all__ = [
+    "ConvergenceReport",
+    "ConvergenceWarning",
+    "PerformanceWarning",
+    "check_convergence",
+]
 
 
 class ConvergenceWarning(UserWarning):
     """Warning raised when a fit fails the convergence checks."""
+
+
+class PerformanceWarning(UserWarning):
+    """Warning raised when a model configuration is known to be comparatively slow."""
 
 
 @dataclass(frozen=True)

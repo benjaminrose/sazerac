@@ -7,8 +7,12 @@ latent's prior-times-own-measurement mean). A latent with kinks (the second
 broken-linear one: c, slopes 2.5 and 4.0, break 0.05, unless stated) uses n
 Gauss-Legendre nodes on each piece between its kinks, on a window of +-10 sds of that
 piece's own linearized conditional, instead of n Gauss-Hermite nodes. "contrast a/b"
-rows use c slopes a/b, c_err 0.3 and four SNe pushed across the break.
-Max abs logp error per test (2026-12-20):
+rows use c slopes a/b, c_err 0.3 and four SNe pushed across the break. "x1 a/b" rows
+give the closed-form x1 break slopes a/b (c_err 0.3, tail SN at x1 = 3.5; the last
+has c slopes 5.75/0.3 and raw m_B pushes). Because the x1 break makes the c target a
+mixture over the x1 sides, each c piece is covered by three segments spanning both
+sides' windows (3n nodes per piece).
+Max abs logp error per test (2026-12-21):
 
 ===================  =======  =======  =======  =======  =======
 test                 n=8      n=12     n=16     n=24     n=32
@@ -19,16 +23,19 @@ x1_err=2.0           1.3e-02  5.5e-04  1.9e-06  2.3e-07  1.0e-09
 two quadratic        2.5e-09  9.7e-13  2.5e-13  2.4e-13  2.5e-13
 two quadratic wide   1.3e-03  1.7e-04  3.8e-05  2.3e-06  2.2e-07
 broken + quadratic   2.4e-07  5.1e-10  6.2e-10  2.0e-10  3.3e-10
-two broken           6.2e-01  9.6e-02  1.0e-02  2.4e-05  9.3e-09
-two broken c_err=.3  5.8e-02  1.1e-02  5.0e-04  1.1e-07  4.8e-10
-contrast 4.0/1.0     1.1e-01  2.2e-02  7.4e-04  1.5e-07  2.2e-10
-contrast 1.0/4.0     2.3e-01  6.4e-02  2.7e-03  8.8e-06  6.9e-10
-contrast 5.75/0.3    1.1e-01  1.8e-03  3.2e-04  3.2e-08  2.1e-10
-contrast 0.3/5.75    2.6e-01  6.0e-02  1.3e-03  8.8e-06  2.2e-10
+two broken           5.7e-01  8.3e-02  7.9e-03  1.6e-05  4.7e-09
+two broken c_err=.3  3.5e-02  1.2e-02  7.8e-05  2.6e-09  4.8e-10
+contrast 4.0/1.0     1.1e-01  3.0e-03  2.7e-05  2.3e-08  2.2e-10
+contrast 1.0/4.0     1.1e-01  1.3e-02  3.0e-04  8.3e-08  2.0e-10
+contrast 5.75/0.3    4.7e-02  5.8e-03  2.0e-04  2.0e-08  2.1e-10
+contrast 0.3/5.75    8.0e-02  1.3e-02  1.1e-04  3.7e-08  2.2e-10
+x1 2/-2, c 2.5/4     4.7e-03  2.6e-05  5.2e-08  2.3e-11  4.5e-13
+x1 5.75/.3, c 2.5/4  4.8e-01  6.0e-02  4.5e-03  3.9e-06  1.5e-10
+x1 5.75/.3 c same    6.2e-01  9.5e-02  9.9e-03  2.4e-05  9.6e-09
 ===================  =======  =======  =======  =======  =======
 
 "two quadratic wide" (x1 and c errors 10x the defaults), "two broken" and two of the
-"contrast" rows need n=32.
+"x1" rows need n=32.
 
 Not tested (no failing tests): with x1 curvature 0.1 and x1_err=2.0 the integrand is
 bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
@@ -36,6 +43,7 @@ bimodal and one Gaussian centring converges slowly; max error 3.9e-5 at n=32,
 """
 
 import json
+import warnings
 from collections.abc import Callable, Mapping
 
 import numpy as np
@@ -49,6 +57,7 @@ from test_sazerac import obs_logp, to_point
 
 from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory
 from sazerac.builder import DEFAULT_NODES, Latent, build_model, marginal_logp
+from sazerac.diagnostics import PerformanceWarning
 from sazerac.populations import Normal
 from sazerac.quadrature import gauss_hermite
 from sazerac.spec import model_from_spec, model_to_spec
@@ -60,11 +69,22 @@ from sazerac.standardizations import (
     Quadratic,
 )
 
+# Two-broken models are slow by design; test_performance_warning checks the warning.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore::sazerac.diagnostics.PerformanceWarning"
+)
+
 X1_CURV, C_CURV = 0.05, 3.0
 S_LO, S_HI, BREAK = -0.1, -0.25, 0.5
 C_LO, C_HI, C_BREAK = 2.5, 4.0, 0.05
 # Reachable under the TanAngle(-1.4, 1.4) slope prior (tan 1.4 = 5.798).
 CONTRAST_SLOPES = [(4.0, 1.0), (1.0, 4.0), (5.75, 0.3), (0.3, 5.75)]
+# (x1 slopes, c slopes, raw m_B pushes): V-shaped x1, and x1 contrast with each c.
+X1_CONTRAST_CASES = [
+    ((2.0, -2.0), (C_LO, C_HI), ()),
+    ((5.75, 0.3), (C_LO, C_HI), ()),
+    ((5.75, 0.3), (5.75, 0.3), (0.5, -0.5, 1.0, -1.0)),
+]
 QUAD_TRUTH = {**TRUTH, "x1_curvature": 0.05}
 
 # Log integrand over latent values u of shape (..., n_latent), returning shape (...).
@@ -300,10 +320,19 @@ def two_broken_case(
     c_err: float = ERRORS["c"],
     c_slopes: tuple[float, float] = (C_LO, C_HI),
     far_side: bool = False,
+    x1_slopes: tuple[float, float] = (S_LO, S_HI),
+    m_b_push: tuple[float, ...] = (),
 ) -> np.ndarray:
     # x1 is the closed-form broken latent; the second (c) goes through quadrature.
     c_lo, c_hi = c_slopes
-    data = dataset(6 if far_side else 4, seed=17, c_err=c_err)
+    x_lo, x_hi = x1_slopes
+    wide = far_side or m_b_push or x1_slopes != (S_LO, S_HI)
+    data = dataset(6 if wide else 4, seed=17, c_err=c_err)
+    if m_b_push:  # raw m_B offsets on the first SNe
+        mag = data.table["m_B"]
+        for i, dm in enumerate(m_b_push):
+            mag[i] += dm
+        data = SNData(data.table, ["m_B", "x1", "c"], data.covariance)
     if far_side:
         # Push m_B so the c that explains it lies across the break from c's prior and
         # own measurement (both near 0): above it for two SNe, below it for two.
@@ -312,8 +341,8 @@ def two_broken_case(
             mag[i] += c_hi * du if du > 0 else c_lo * du
         data = SNData(data.table, ["m_B", "x1", "c"], data.covariance)
     vals = values(
-        x1_slope_low_angle=np.arctan(S_LO),
-        x1_slope_high_angle=np.arctan(S_HI),
+        x1_slope_low_angle=np.arctan(x_lo),
+        x1_slope_high_angle=np.arctan(x_hi),
         c_slope_low_angle=np.arctan(c_lo),
         c_slope_high_angle=np.arctan(c_hi),
     )
@@ -324,7 +353,7 @@ def two_broken_case(
     c_broken = BrokenLinear(break_point=C_BREAK)
 
     def x1_shift(u: np.ndarray) -> np.ndarray:
-        return x1_broken.magnitude_shift(u, slope_low=S_LO, slope_high=S_HI)
+        return x1_broken.magnitude_shift(u, slope_low=x_lo, slope_high=x_hi)
 
     def c_shift(u: np.ndarray) -> np.ndarray:
         return c_broken.magnitude_shift(u, slope_low=c_lo, slope_high=c_hi)
@@ -423,6 +452,17 @@ def test_second_broken_linear_matches_reference(c_err):
 def test_second_broken_linear_slope_contrast(c_slopes):
     # Strongly different slopes make the target wider than or shifted from the proposal.
     err = two_broken_case(DEFAULT_NODES, c_err=0.3, c_slopes=c_slopes, far_side=True)
+    assert err.max() < 1e-6
+
+
+@pytest.mark.parametrize(("x1_slopes", "c_slopes", "push"), X1_CONTRAST_CASES)
+def test_second_broken_linear_x1_contrast(x1_slopes, c_slopes, push):
+    # A closed-form x1 break with very different sides makes the c target a mixture
+    # over the two x1 sides; the c windows must cover both. The last SN is the tail
+    # SN (x1 = 3.5).
+    err = two_broken_case(
+        DEFAULT_NODES, c_err=0.3, c_slopes=c_slopes, x1_slopes=x1_slopes, m_b_push=push
+    )
     assert err.max() < 1e-6
 
 
@@ -563,6 +603,21 @@ def test_second_broken_gradient_through_break_matches_finite_difference():
         ]
     )
     np.testing.assert_allclose(grad, fd, rtol=1e-5, atol=1e-5)
+
+
+def test_performance_warning_only_for_kink_beside_closed_break():
+    data = dataset(4, seed=22)
+    with pytest.warns(PerformanceWarning, match=r"\(c\).*\(x1\).*slow"):
+        Sazerac(data, theory(BrokenLinear(), BrokenLinear()), FlatLambdaCDM())
+    for th in (
+        theory(BrokenLinear(), Linear()),
+        theory(Quadratic(), Linear()),
+        theory(Quadratic(), Quadratic()),
+        theory(BrokenLinear(), Quadratic()),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", PerformanceWarning)
+            Sazerac(data, th, FlatLambdaCDM())
 
 
 def test_two_broken_linear_builds_finite():
