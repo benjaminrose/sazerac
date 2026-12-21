@@ -62,7 +62,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.codespell]
-skip = "uv.lock,*.csv,.venv,docs/_build,scratch,.git"
+skip = "uv.lock,*.csv,.venv,_build,scratch,.git"
 check-hidden = true
 
 [tool.ruff]
