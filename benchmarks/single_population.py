@@ -96,7 +96,10 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
         for v in ("n_steps", "tree_depth", "depth")
         if v in stats
     ]
-    print(f"{name}: " + (" ".join(extra) or "no n_steps/depth in sample_stats"))
+    print(
+        f"{name}: " + (" ".join(extra) or "no n_steps/depth in sample_stats"),
+        flush=True,
+    )
     post = idata["posterior"].to_dataset()
     est = [
         f"{v}={float(post[v].median()):.3f} (truth {TRUTH[v]})"

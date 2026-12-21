@@ -13,13 +13,19 @@ All notable changes to this project are documented here. The format follows
 - GitHub Actions CI: `make check` on Python 3.12 to 3.14, wheel and sdist smoke tests, and CODEOWNERS.
 - `sazerac.priors`: declarative prior classes (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) with spec round-trip.
 - `sazerac.components`, `sazerac.populations`, `sazerac.standardizations`: component interfaces, name registry with import-path user components, `Normal` population, and `Linear`, `BrokenLinear` and `Quadratic` standardizations.
-- `sazerac.cosmology`: sampled `FlatLambdaCDM` (in-graph distance modulus, Gauss-Legendre integral) and `Fixed` AstroPy cosmology; the old `LambdaCDM`, `wCDM`, `w0waCDM` wrappers are removed until design step 7.
-- `sazerac.SNData`: core form with observables, per-SN covariance (diagonal, pairwise or full) and validation; replaces the old column-name wrapper.
-- `sazerac.SNTheory` and `SNPopulation`: per-observable distributions and slopes with shared-by-default populations, `summary()`, and `sazerac.spec` (`model_to_spec`, `model_from_spec`, `SPEC_VERSION`); replaces the old list-based `SNTheory`.
-- `sazerac.Sazerac`, `sazerac.builder` and `sazerac.diagnostics`: single-population model with closed-form per-SN marginal likelihood (linear and one broken-linear standardization), nutpie sampling with pointwise log-likelihood and embedded spec, and convergence checks; replaces the old combiner. Requires `pytensor>=3.3.4` (older releases fail to compile with Apple clang 21).
+- `sazerac.cosmology`: sampled `FlatLambdaCDM` (in-graph distance modulus, Gauss-Legendre integral) and `Fixed` AstroPy cosmology.
+- `sazerac.SNData`: core form with observables, per-SN covariance (diagonal, pairwise or full) and validation.
+- `sazerac.SNTheory` and `SNPopulation`: per-observable distributions and slopes with shared-by-default populations, `summary()`, and `sazerac.spec` (`model_to_spec`, `model_from_spec`, `SPEC_VERSION`).
+- `sazerac.Sazerac`, `sazerac.builder` and `sazerac.diagnostics`: single-population model with closed-form per-SN marginal likelihood (linear and one broken-linear standardization), nutpie sampling with pointwise log-likelihood and embedded spec, and convergence checks. Requires `pytensor>=3.3.4` (older releases fail to compile with Apple clang 21).
 - `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 32 nodes per latent).
 - `benchmarks/single_population.py`: Roman-scale (15,000 SN) benchmark of compile time, logp+gradient time and nutpie sampling for linear, broken-linear and quadratic standardizations; results in `benchmarks/RESULTS.md`.
+- Model building rejects parameter names declared by two components (for example a population param `slope` next to `Linear()`), and the second broken-linear (quadrature) path is tested against a scipy reference, with its documented accuracy corrected to a few 1e-3 in logp.
 
 ### Changed
 
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
+- `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
+
+### Removed
+
+- The old `LambdaCDM`, `wCDM` and `w0waCDM` cosmology wrappers, until design step 7.

@@ -16,5 +16,5 @@ reference
 contributing
 Code of Conduct <codeofconduct>
 License <license>
-Changelog <https://github.com/benjaminrose/sazerac/releases>
+Changelog <https://github.com/benjaminrose/sazerac/blob/main/CHANGELOG.md>
 ```
