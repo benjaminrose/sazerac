@@ -1,5 +1,6 @@
 """Tests for the model builder, marginal likelihood, diagnostics and Sazerac."""
 
+import inspect
 import json
 from collections.abc import Mapping
 
@@ -506,6 +507,28 @@ def test_replace_names_a_misspelled_keyword(with_theory):
     )
     with pytest.raises(TypeError, match=message):
         a.replace(cosmolgy=FlatLambdaCDM(), **kwargs)
+
+
+def test_replace_methods_cover_every_theory_option(monkeypatch):
+    options = set(inspect.signature(SNTheory).parameters)
+    theory_params = dict(inspect.signature(SNTheory.replace).parameters)
+    own_params = dict(inspect.signature(Sazerac.replace).parameters)
+    theory_params.pop("self")
+    assert set(theory_params) == options
+    # Parameters compare equal when name, kind, default and type hint match.
+    assert {k: own_params.get(k) for k in options} == theory_params
+
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    passed = {}
+
+    def record(self, **changes):
+        passed.update(changes)
+        return self
+
+    monkeypatch.setattr(SNTheory, "replace", record)
+    values = {name: object() for name in options}
+    a.replace(**values)
+    assert passed == values
 
 
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
