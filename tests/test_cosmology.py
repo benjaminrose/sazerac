@@ -6,8 +6,9 @@ import numpy as np
 import pytensor
 import pytensor.tensor as pt
 import pytest
+from scipy import integrate
 
-from sazerac import Flatw0waCDM, FlatwCDM, components, priors
+from sazerac import Flatw0waCDM, FlatwCDM, LambdaCDM, components, priors
 from sazerac.cosmology import Cosmology, Fixed, FlatLambdaCDM
 
 SAMPLES = [np.array([2.5]), np.array([0.05, 0.08, 2.0]), np.geomspace(0.01, 2.5, 50)]
@@ -174,6 +175,7 @@ def test_flat_models_reduce_to_lcdm():
                 "wa": priors.Uniform(-20, 10),
             },
         ),
+        (LambdaCDM, {"Om0": priors.Uniform(0, 1), "Ok0": priors.Uniform(-1.2, 2)}),
     ],
 )
 def test_default_priors_and_spec_round_trip(cls, expected):
@@ -181,3 +183,83 @@ def test_default_priors_and_spec_round_trip(cls, expected):
     assert dict(c.resolved_priors()) == expected
     rebuilt = components.from_spec("cosmology", c.to_spec())
     assert type(rebuilt) is cls and rebuilt.to_spec() == c.to_spec()
+
+
+# (0.1, 0.85) has small, and (0.5, 1.8) negative, Omega_Lambda.
+CURVED = [(0.3, 0.16), (0.3, -0.5), (0.1, 0.85), (0.5, 1.8), (0.9, -1.0)]
+
+
+def curved_mu(Om0, Ok0, z):
+    """Distance modulus at H0 = 70 by adaptive integration of 1/E for each z."""
+
+    def inv_e(x):
+        a = 1.0 + x
+        return 1.0 / np.sqrt(Om0 * a**3 + Ok0 * a**2 + 1.0 - Om0 - Ok0)
+
+    z_min = -2.0 * Ok0 / (3.0 * Om0) - 1.0  # where E^2 is smallest
+    root = np.sqrt(abs(Ok0))
+    mu = []
+    for zi in z:
+        points = [z_min] if 0.0 < z_min < zi else None
+        integral, _ = integrate.quad(
+            inv_e, 0.0, zi, points=points, epsabs=1e-12, epsrel=1e-12, limit=500
+        )
+        if Ok0 > 0:
+            integral = np.sinh(root * integral) / root
+        elif Ok0 < 0:
+            integral = np.sin(root * integral) / root
+        d_l = (1.0 + zi) * 299792.458 / 70.0 * integral
+        mu.append(5.0 * np.log10(d_l) + 25.0)
+    return np.array(mu)
+
+
+@pytest.mark.parametrize("Om0, Ok0", CURVED)
+@pytest.mark.parametrize("z", SAMPLES)
+def test_curved_matches_direct_integration(Om0, Ok0, z):
+    mu = LambdaCDM().distmod(z, Om0=pt.constant(Om0), Ok0=pt.constant(Ok0)).eval()
+    np.testing.assert_allclose(mu, curved_mu(Om0, Ok0, z), rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("Om0, Ok0", [(0.3, 0.16), (0.3, -0.5)])
+def test_curved_matches_astropy_for_nonnegative_lambda(Om0, Ok0):
+    z = np.geomspace(0.01, 2.5, 50)
+    c = LambdaCDM()
+    mu = c.distmod(z, Om0=pt.constant(Om0), Ok0=pt.constant(Ok0)).eval()
+    ref = c.astropy(Om0=Om0, Ok0=Ok0).distmod(z).value
+    np.testing.assert_allclose(mu, ref, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("Ok0", [0.0, 1e-12, -1e-12, 1e-5, -1e-5])
+def test_curved_is_smooth_through_flat(Ok0):
+    z = np.array([0.1, 1.0, 2.5])
+    k = pt.dscalar("Ok0")
+    mu = LambdaCDM().distmod(z, Om0=pt.constant(0.3), Ok0=k)
+    grad = pytensor.grad(mu.sum(), k)
+    flat = FlatLambdaCDM().distmod(z, Om0=pt.constant(0.3)).eval()
+    np.testing.assert_allclose(mu.eval({k: Ok0}), flat, rtol=0, atol=1e-4)
+    assert grad.eval({k: Ok0}) == pytest.approx(grad.eval({k: 1e-3}), rel=1e-2)
+
+
+@pytest.mark.parametrize(
+    "Om0, Ok0",
+    [
+        (0.1, -1.1),  # E^2 is about -7 at z = 2.5
+        (0.3, -1.05),  # E^2 is negative near z = 1.3 but positive at z = 2.5
+        (0.3, -0.99),  # E^2 > 0 everywhere, but z = 2.5 is beyond the antipode
+        (0.3, -1.013),  # 2.6 pi around, where the sine is positive again
+    ],
+)
+def test_impossible_universe_gives_infinite_distance_modulus(Om0, Ok0):
+    om, ok = pt.dscalar("Om0"), pt.dscalar("Ok0")
+    mu = LambdaCDM().distmod(np.array([0.1, 2.5]), Om0=om, Ok0=ok)
+    at = {om: Om0, ok: Ok0}
+    assert np.all(np.isposinf(mu.eval(at)))
+    for g in pytensor.grad(mu.sum(), [om, ok]):
+        g.eval(at)  # must not raise
+
+
+def test_impossible_only_within_the_data_redshift_range():
+    # E^2 stays positive up to z = 0.5 and is negative only at higher redshifts.
+    z = np.array([0.1, 0.5])
+    mu = LambdaCDM().distmod(z, Om0=pt.constant(0.3), Ok0=pt.constant(-1.05)).eval()
+    np.testing.assert_allclose(mu, curved_mu(0.3, -1.05, z), rtol=0, atol=1e-6)

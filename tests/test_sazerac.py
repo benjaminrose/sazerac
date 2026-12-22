@@ -17,6 +17,7 @@ from synthetic import TRUTH, make_single_population
 from sazerac import (
     Fixed,
     FlatLambdaCDM,
+    LambdaCDM,
     Sazerac,
     SNData,
     SNPopulation,
@@ -346,6 +347,50 @@ def test_cosmology_parameter_colliding_with_global_raises():
     with pytest.raises(ValueError, match=r"'M_B'.*absolute magnitude.*ClashCosmology"):
         parameter_priors(tripp(), clash)
     assert "Om0" in parameter_priors(tripp(), cosmo)
+
+
+@pytest.mark.parametrize(
+    "x1_slope, slope_values",
+    [
+        (Linear(), {"x1_slope_angle": np.arctan(TRUTH["x1_slope"])}),
+        (
+            BrokenLinear(break_point=0.0),
+            {
+                "x1_slope_low_angle": np.arctan(S_LO),
+                "x1_slope_high_angle": np.arctan(S_HI),
+            },
+        ),
+        (
+            Quadratic(),
+            {"x1_slope_angle": np.arctan(TRUTH["x1_slope"]), "x1_curvature": 0.05},
+        ),
+    ],
+    ids=["linear", "broken", "quadratic"],
+)
+def test_impossible_universe_has_zero_likelihood(x1_slope, slope_values):
+    base = make_single_population(5, seed=0)
+    table = base.table.copy()
+    table["z"][0] = 2.5
+    data = SNData(table, ["m_B", "x1", "c"], base.covariance)
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": x1_slope, "c": Linear()},
+    )
+    model = Sazerac(data, theory, LambdaCDM()).model
+    values = free_values()
+    del values["x1_slope_angle"]
+    values |= slope_values
+
+    # E^2 is about -7 at z = 2.5, which rules the universe out for every SN.
+    impossible = values | {"Om0": 0.1, "Ok0": -1.1}
+    assert np.all(np.isneginf(obs_logp(model, impossible)))
+    gradient = model.compile_dlogp()
+    gradient(to_point(model, impossible))  # must not raise
+
+    # Finite when flat and just inside the possible region at the same Om0.
+    for possible in ({"Om0": 0.3, "Ok0": 0.0}, {"Om0": 0.1, "Ok0": -0.43}):
+        assert np.all(np.isfinite(obs_logp(model, values | possible)))
+        assert np.all(np.isfinite(gradient(to_point(model, values | possible))))
 
 
 def test_summary_lists_parameters_and_cosmology():

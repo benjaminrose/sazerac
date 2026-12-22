@@ -17,12 +17,20 @@ from sazerac import priors
 from sazerac.components import Component
 from sazerac.priors import Prior
 
-__all__ = ["Cosmology", "FlatLambdaCDM", "FlatwCDM", "Flatw0waCDM", "Fixed"]
+__all__ = [
+    "Cosmology",
+    "FlatLambdaCDM",
+    "FlatwCDM",
+    "Flatw0waCDM",
+    "LambdaCDM",
+    "Fixed",
+]
 
 _C_KMS = 299792.458
 _GL_NODES = 8
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(_GL_NODES)
 _MAX_STEP = 0.25  # widest redshift interval given one set of nodes
+_MIN_E2 = 1e-12  # floor on E^2, so impossible universes still give finite numbers
 
 
 def _check_z(z: np.ndarray) -> np.ndarray:
@@ -45,7 +53,11 @@ class Cosmology(Component, abstract=True):
         """Return the dimensionless Hubble rate H(z) / H0."""
 
     def distmod(self, z: np.ndarray, **params: TensorVariable) -> TensorVariable:
-        """Return the distance modulus at redshifts ``z`` for a flat universe."""
+        """Return the distance modulus at redshifts ``z`` for a flat universe.
+
+        An override must return ``+inf`` for every SN when the parameters make the
+        universe impossible; ``build_model`` then gives each a log-likelihood of -inf.
+        """
         z = _check_z(z)
         integral = self._comoving_integral(z, **params)
         d_l = (1.0 + z) * (_C_KMS / self.H0_REF) * integral
@@ -133,6 +145,61 @@ class Flatw0waCDM(Cosmology):
         return astropy.cosmology.Flatw0waCDM(
             H0=self.H0_REF, Om0=values["Om0"], w0=values["w0"], wa=values["wa"]
         )
+
+
+class LambdaCDM(Cosmology):
+    """Curved Lambda-CDM with Omega_Lambda = 1 - ``Om0`` - ``Ok0`` and no radiation."""
+
+    params = {
+        "Om0": priors.Uniform(0.0, 1.0),
+        "Ok0": priors.Uniform(-1.2, 2.0),
+    }
+
+    @staticmethod
+    def _e_squared(
+        z: TensorVariable, Om0: TensorVariable, Ok0: TensorVariable
+    ) -> TensorVariable:
+        return Om0 * (1.0 + z) ** 3 + Ok0 * (1.0 + z) ** 2 + 1.0 - Om0 - Ok0
+
+    def E(self, z: TensorVariable, **params: TensorVariable) -> TensorVariable:
+        """Return H(z) / H0, with E^2 floored at ``_MIN_E2``."""
+        return pt.sqrt(pt.maximum(self._e_squared(z, **params), _MIN_E2))
+
+    def distmod(self, z: np.ndarray, **params: TensorVariable) -> TensorVariable:
+        """Return the distance modulus, ``+inf`` for every SN if it is impossible.
+
+        Impossible means no Big Bang (E^2 <= 0 within the range of ``z``) or an SN at
+        or beyond the antipode of a closed universe.
+        """
+        z = _check_z(z)
+        om, ok = params["Om0"], params["Ok0"]
+        integral = self._comoving_integral(z, **params)
+        x = ok * integral**2
+
+        # E^2 is 1 at z = 0, so its minimum is at max(z) or at the stationary point.
+        z_max = z.max()
+        z_stationary = pt.clip(-2.0 * ok / (3.0 * om) - 1.0, 0.0, z_max)
+        no_big_bang = (self._e_squared(z_max, om, ok) <= 0.0) | (
+            self._e_squared(z_stationary, om, ok) <= 0.0
+        )
+        impossible = no_big_bang | pt.any(x <= -(np.pi**2))
+
+        # Transverse distance = integral * S(x), S = sinh(sqrt x) / sqrt x and its
+        # continuation to x < 0. Unused branches get safe inputs: a NaN or inf there
+        # would reach the gradient through the switch.
+        x = pt.switch(impossible, 0.0, x)
+        near_flat = pt.abs(x) < 1e-3
+        root = pt.sqrt(pt.switch(near_flat, 1.0, pt.abs(x)))
+        curved = pt.switch(x > 0.0, pt.sinh(root), pt.sin(root)) / root
+        series = 1.0 + x / 6.0 + x**2 / 120.0 + x**3 / 5040.0
+        transverse = integral * pt.switch(near_flat, series, curved)
+        d_l = (1.0 + z) * (_C_KMS / self.H0_REF) * transverse
+        return pt.switch(impossible, np.inf, 5.0 * pt.log10(d_l) + 25.0)
+
+    def astropy(self, **values: float) -> FLRW:
+        """Return the AstroPy equivalent, whose distances fail for Omega_Lambda < 0."""
+        om, ok = values["Om0"], values["Ok0"]
+        return astropy.cosmology.LambdaCDM(H0=self.H0_REF, Om0=om, Ode0=1.0 - om - ok)
 
 
 _UNITS = {"H0": u.km / u.s / u.Mpc, "Tcmb0": u.K, "m_nu": u.eV}

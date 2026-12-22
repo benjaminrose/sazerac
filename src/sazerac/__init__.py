@@ -3,7 +3,7 @@
 from importlib.metadata import version as _version
 
 from sazerac import populations, priors, standardizations
-from sazerac.cosmology import Fixed, FlatLambdaCDM, Flatw0waCDM, FlatwCDM
+from sazerac.cosmology import Fixed, FlatLambdaCDM, Flatw0waCDM, FlatwCDM, LambdaCDM
 from sazerac.sazerac import Sazerac
 from sazerac.sndata import SNData
 from sazerac.sntheory import SNPopulation, SNTheory
@@ -16,6 +16,7 @@ __all__ = [
     "FlatLambdaCDM",
     "FlatwCDM",
     "Flatw0waCDM",
+    "LambdaCDM",
     "Fixed",
     "priors",
     "populations",

@@ -602,7 +602,12 @@ def build_model(
                     kinks = tuple(std.kinks(**p))
                     lats.append(Latent(mean, sigma, shift, magnitude, kinks))
             o = pt.concatenate([value[:, None], others], axis=1)
-            return marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
+            # An impossible universe has an infinite offset and zero likelihood. The
+            # marginal gets a finite stand-in, so no NaN reaches the gradient.
+            possible = pt.isfinite(off)
+            off = pt.switch(possible, off, 0.0)
+            per_sn = marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
+            return pt.switch(possible, per_sn, -np.inf)
 
         def random(
             *args: np.ndarray,
