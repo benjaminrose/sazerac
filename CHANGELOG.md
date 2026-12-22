@@ -33,6 +33,7 @@ All notable changes to this project are documented here. The format follows
 - `Sazerac` inputs (`data`, `theory`, `cosmology`, `name`) and `model` are read-only. Reassigning one used to leave the model unchanged while `summary()` and the spec saved with results described the new input; build a new `Sazerac` instead (usage guide, "Building a variant of an analysis").
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
 - `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
+- Dependabot opens one pull request per week for all `uv.lock` and GitHub Actions updates instead of one per package.
 
 ### Fixed
 
