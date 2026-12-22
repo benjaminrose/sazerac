@@ -1,7 +1,6 @@
 """Tests for models with several SN Ia populations."""
 
 import warnings
-from collections.abc import Mapping
 
 import numpy as np
 import pymc as pm
@@ -29,6 +28,8 @@ from sazerac.standardizations import BrokenLinear, Linear, Quadratic, Standardiz
 pytestmark = pytest.mark.filterwarnings("ignore:Numba will use object mode")
 
 OFFSET = 0.07
+# Unequal widths, so that a swapped or shared width changes the likelihood.
+TRUTH = TWO_TRUTH | {"x1_sigma_fast": 0.4, "x1_sigma_slow": 0.9}
 
 
 def two_theory(
@@ -55,8 +56,8 @@ def two_theory(
 
 
 def two_values(**overrides: object) -> dict[str, object]:
-    """Untransformed free-variable values of the ordered model at TWO_TRUTH."""
-    t = TWO_TRUTH
+    """Untransformed free-variable values of the ordered model at TRUTH."""
+    t = TRUTH
     values: dict[str, object] = {
         k: t[k]
         for k in ("M_B", "sigma_int", "Om0", "c_mu", "c_sigma")
@@ -75,8 +76,8 @@ def one_values(population: str, **overrides: float) -> dict[str, float]:
         k: v for k, v in two_values().items() if not k.endswith(("_fast", "_slow"))
     }
     del values["x1_mu_ordered"], values["fraction"]
-    values["x1_mu"] = TWO_TRUTH[f"x1_mu_{population}"]
-    values["x1_sigma"] = TWO_TRUTH[f"x1_sigma_{population}"]
+    values["x1_mu"] = TRUTH[f"x1_mu_{population}"]
+    values["x1_sigma"] = TRUTH[f"x1_sigma_{population}"]
     return values | overrides
 
 
@@ -87,22 +88,30 @@ def one_theory(x1_slope: Standardization) -> SNTheory:
     )
 
 
-def scipy_terms(data: SNData, truth: Mapping[str, float], offset: float = 0.0):
-    """Per-SN weighted log-densities (n_sn, 2) of the two linear populations."""
-    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=truth["Om0"]).distmod(data.z).value
-    slopes = np.array([truth["x1_slope"], truth["c_slope"]])
+def scipy_term(
+    data: SNData,
+    weight: float,
+    shift: float,
+    slopes: tuple[float, float],
+    x1: tuple[float, float],
+    c: tuple[float, float],
+) -> np.ndarray:
+    """Per-SN weighted log-density of one linear population.
+
+    ``x1`` and ``c`` are (mean, sd); ``shift`` is its magnitude offset.
+    """
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z).value
+    mean, sd = np.array([x1, c]).T
     a = np.vstack([slopes, np.eye(2)])
-    weights = {"fast": truth["fraction_fast"], "slow": 1 - truth["fraction_fast"]}
-    out = np.empty((data.n_sn, 2))
-    for k, (pop, shift) in enumerate({"fast": offset, "slow": 0.0}.items()):
-        mean = np.array([truth[f"x1_mu_{pop}"], truth["c_mu"]])
-        var = np.array([truth[f"x1_sigma_{pop}"], truth["c_sigma"]]) ** 2
-        scatter = a @ np.diag(var) @ a.T
-        scatter[0, 0] += truth["sigma_int"] ** 2
-        for i in range(data.n_sn):
-            m = np.array([mu[i] + truth["M_B"] + shift + slopes @ mean, *mean])
-            density = stats.multivariate_normal(m, data.covariance[i] + scatter)
-            out[i, k] = np.log(weights[pop]) + density.logpdf(data.values[i])
+    scatter = a @ np.diag(sd**2) @ a.T
+    scatter[0, 0] += TRUTH["sigma_int"] ** 2
+    out = np.empty(data.n_sn)
+    for i in range(data.n_sn):
+        magnitude = mu[i] + TRUTH["M_B"] + shift + np.dot(slopes, mean)
+        density = stats.multivariate_normal(
+            [magnitude, *mean], data.covariance[i] + scatter
+        )
+        out[i] = np.log(weight) + density.logpdf(data.values[i])
     return out
 
 
@@ -120,15 +129,72 @@ def test_mixture_matches_scipy(offset):
     model = Sazerac(data, two_theory(offset), FlatLambdaCDM()).model
     shift = {"M_B_offset_fast": OFFSET} if offset else {}
     got = obs_logp(model, two_values(**shift))
-    expected = scipy_terms(data, TWO_TRUTH, OFFSET if offset else 0.0)
+    slopes = (TRUTH["x1_slope"], TRUTH["c_slope"])
+    c = (TRUTH["c_mu"], TRUTH["c_sigma"])
+    f = TRUTH["fraction_fast"]
+    fast_x1 = (TRUTH["x1_mu_fast"], TRUTH["x1_sigma_fast"])
+    slow_x1 = (TRUTH["x1_mu_slow"], TRUTH["x1_sigma_slow"])
+    terms = [
+        scipy_term(data, f, shift.get("M_B_offset_fast", 0.0), slopes, fast_x1, c),
+        scipy_term(data, 1 - f, 0.0, slopes, slow_x1, c),
+    ]
     assert got.shape == (20,)
-    np.testing.assert_allclose(got, special.logsumexp(expected, axis=1), rtol=1e-10)
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+def test_three_populations_match_scipy():
+    # "a" and "b" own an x1 slope, "b" and "d" an offset, and "d" its c distribution.
+    offset = priors.Normal(0.0, 0.1)
+    x1 = {"x1": Normal()}
+    theory = SNTheory(
+        distributions={"c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        populations=[
+            SNPopulation("a", distributions=x1, slopes={"x1": Linear()}),
+            SNPopulation(
+                "b",
+                distributions=x1,
+                slopes={"x1": Linear()},
+                magnitude_offset=offset,
+            ),
+            SNPopulation(
+                "d", distributions=x1 | {"c": Normal()}, magnitude_offset=offset
+            ),
+        ],
+        order_by="x1",
+    )
+    data = make_two_populations(20, seed=8)
+    values = two_values(
+        x1_mu_ordered=[-1.5, 0.2, 1.0],
+        fraction=[0.2, 0.3, 0.5],
+        x1_sigma_a=0.4,
+        x1_sigma_b=0.7,
+        x1_sigma_d=1.1,
+        x1_slope_a_angle=np.arctan(-0.3),
+        x1_slope_b_angle=np.arctan(-0.05),
+        M_B_offset_b=0.1,
+        M_B_offset_d=-0.2,
+        c_mu_d=0.08,
+        c_sigma_d=0.2,
+    )
+    got = obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, values)
+
+    c = (TRUTH["c_mu"], TRUTH["c_sigma"])
+    c_slope = TRUTH["c_slope"]
+    terms = [
+        scipy_term(data, 0.2, 0.0, (-0.3, c_slope), (-1.5, 0.4), c),
+        scipy_term(data, 0.3, 0.1, (-0.05, c_slope), (0.2, 0.7), c),
+        scipy_term(
+            data, 0.5, -0.2, (TRUTH["x1_slope"], c_slope), (1.0, 1.1), (0.08, 0.2)
+        ),
+    ]
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
 
 
 def test_identical_populations_equal_one_population():
     data = make_two_populations(20, seed=2)
     two = Sazerac(data, two_theory(identified_by_priors=True), FlatLambdaCDM()).model
-    same = {"x1_mu_slow": -1.2, "x1_sigma_slow": 0.6}
+    same = {"x1_mu_slow": -1.2, "x1_sigma_slow": TRUTH["x1_sigma_fast"]}
     one = Sazerac(data, one_theory(Linear()), FlatLambdaCDM()).model
     two_logp = obs_logp(two, two_values(**same))
     one_logp = obs_logp(one, one_values("fast"))
@@ -166,7 +232,7 @@ def test_own_nonlinear_slope_matches_one_population_models(slope, params):
     ):
         one = Sazerac(data, one_theory(std), FlatLambdaCDM()).model
         terms.append(obs_logp(one, one_values(pop, **extra)))
-    log_weights = np.log([TWO_TRUTH["fraction_fast"], 1 - TWO_TRUTH["fraction_fast"]])
+    log_weights = np.log([TRUTH["fraction_fast"], 1 - TRUTH["fraction_fast"]])
     expected = special.logsumexp(np.stack(terms, axis=1) + log_weights, axis=1)
     np.testing.assert_allclose(got, expected, rtol=1e-10)
 
@@ -174,9 +240,9 @@ def test_own_nonlinear_slope_matches_one_population_models(slope, params):
 def test_sn_far_from_populations_has_finite_value_and_gradient():
     data = make_two_populations(5, seed=4)
     observed = data.values.copy()
-    sd = np.hypot(TWO_TRUTH["x1_sigma_fast"], 0.2)
+    sd = np.hypot(TRUTH["x1_sigma_fast"], 0.2)
     narrow = {"x1_sigma_slow": 40.0}
-    observed[0, 1] = TWO_TRUTH["x1_mu_fast"] + 50 * sd  # near the wide slow one
+    observed[0, 1] = TRUTH["x1_mu_fast"] + 50 * sd  # near the wide slow one
     observed[1, 0] += 100.0  # far from both, where every density underflows
     model = Sazerac(with_values(data, observed), two_theory(), FlatLambdaCDM()).model
     values = two_values(**narrow)
@@ -334,11 +400,12 @@ def test_summary_shows_the_ordering():
 def test_mixture_draws_match_likelihood(slope):
     data = make_two_populations(1, seed=6)
     model = Sazerac(data, two_theory(True, slope), FlatLambdaCDM()).model
-    t = TWO_TRUTH
+    t = TRUTH
     curvature = 0.1 if isinstance(slope, Quadratic) else 0.0
     values = two_values(M_B_offset_fast=0.5)
     fixed = {k: v for k, v in values.items() if k in model.named_vars}
-    fixed |= {"x1_slope_angle": np.arctan(-0.1), "x1_slope_fast_angle": np.arctan(-0.4)}
+    # A steep slope on the wide population makes a swapped or shared width visible.
+    fixed |= {"x1_slope_angle": np.arctan(-0.4), "x1_slope_fast_angle": np.arctan(-0.1)}
     if curvature:
         fixed["x1_curvature_fast"] = curvature
     fixed = {k: v for k, v in fixed.items() if model[k] in model.free_RVs}
@@ -355,15 +422,15 @@ def test_mixture_draws_match_likelihood(slope):
     m, s = t["x1_mu_fast"], t["x1_sigma_fast"]
     means = np.array(
         [
-            base + 0.5 - 0.4 * m + curvature * (m**2 + s**2),
-            base - 0.1 * t["x1_mu_slow"],
+            base + 0.5 - 0.1 * m + curvature * (m**2 + s**2),
+            base - 0.4 * t["x1_mu_slow"],
         ]
     )
     # Var(a u + b u^2) = (a + 2 b m)^2 s^2 + 2 b^2 s^4 for u ~ N(m, s^2).
     variances = common + np.array(
         [
-            (-0.4 + 2 * curvature * m) ** 2 * s**2 + 2 * curvature**2 * s**4,
-            (0.1 * t["x1_sigma_slow"]) ** 2,
+            (-0.1 + 2 * curvature * m) ** 2 * s**2 + 2 * curvature**2 * s**4,
+            (0.4 * t["x1_sigma_slow"]) ** 2,
         ]
     )
     weights = np.array([t["fraction_fast"], 1 - t["fraction_fast"]])
@@ -392,12 +459,14 @@ def test_predictive_shapes():
 
 @pytest.mark.slow
 def test_recovers_two_populations():
-    s = Sazerac(make_two_populations(1_000, seed=3), two_theory(), FlatLambdaCDM())
+    s = Sazerac(
+        make_two_populations(1_000, seed=3, truth=TRUTH), two_theory(), FlatLambdaCDM()
+    )
     idata = s.sample(draws=1_000, tune=1_000, chains=4, random_seed=1)
     report = check_convergence(idata)
     assert report.ok, report
     posterior = idata.posterior
-    for name, true in TWO_TRUTH.items():
+    for name, true in TRUTH.items():
         if name == "fraction_fast":
             draws = posterior["fraction"].sel(population="fast")
         else:
