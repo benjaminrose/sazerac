@@ -204,6 +204,27 @@ def test_replace_merges_by_observable_and_keeps_the_rest():
     assert theory.to_spec() == before
 
 
+def test_replace_magnitude_distributions_and_global_priors():
+    theory = SNTheory(
+        distributions={
+            "x1": populations.Normal(),
+            "c": populations.Normal(priors={"mu": priors.Normal(0.0, 0.1)}),
+        },
+    )
+    x1 = populations.Normal(priors={"mu": priors.Normal(0.0, 2.0)})
+    new = theory.replace(
+        magnitude="mag",
+        distributions={"x1": x1},
+        absolute_magnitude=priors.Normal(-19.3, 0.1),
+        dispersion=priors.HalfNormal(0.2),
+    )
+    assert new.magnitude == "mag"
+    assert new.distributions["x1"] is x1
+    assert new.distributions["c"] is theory.distributions["c"]
+    assert new.absolute_magnitude == priors.Normal(-19.3, 0.1)
+    assert new.dispersion == priors.HalfNormal(0.2)
+
+
 def test_replace_populations_as_a_whole():
     theory = SNTheory(
         distributions={"x1": populations.Normal()},

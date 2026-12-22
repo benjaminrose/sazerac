@@ -394,6 +394,14 @@ def test_replace_cosmology_reuses_data_and_theory():
     assert "Om0" in a.model.named_vars and "Om0" not in b.model.named_vars
 
 
+def test_replace_data_rebuilds_the_model_from_the_new_data():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM(), name="flat")
+    other = make_single_population(7, 2)
+    b = a.replace(data=other)
+    assert b.data is other and b.theory is a.theory
+    assert len(b.model.coords["sn"]) == 7 and len(a.model.coords["sn"]) == 10
+
+
 def test_replace_theory_argument_rebuilds_the_model():
     a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM(), name="flat")
     b = a.replace(slopes={"x1": BrokenLinear(break_point=0.0)})
