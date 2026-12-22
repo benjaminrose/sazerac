@@ -6,7 +6,7 @@ from sazerac import SNPopulation, SNTheory
 from sazerac.populations import Normal
 from sazerac.priors import HalfCauchy
 from sazerac.priors import Normal as NormalPrior
-from sazerac.standardizations import Linear
+from sazerac.standardizations import BrokenLinear, Linear
 
 
 def tripp():
@@ -116,6 +116,41 @@ def test_summary_marks_own():
     )
     row = next(line for line in t.summary().splitlines() if line.startswith("x1"))
     assert row.split() == ["x1", "own", "shared"]
+
+
+def component_rows(theory: SNTheory) -> list[str]:
+    lines = theory.summary().splitlines()
+    start = lines.index("components:") + 1
+    return [" ".join(line.split()) for line in lines[start:]]
+
+
+def test_summary_lists_components_with_fixed_settings():
+    t = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": BrokenLinear(break_point=0.0), "c": BrokenLinear()},
+    )
+    assert component_rows(t) == [
+        "x1 population Normal",
+        "x1 standardization BrokenLinear break_point=0.0 (fixed)",
+        "c population Normal",
+        "c standardization BrokenLinear",
+    ]
+
+
+def test_summary_names_the_population_of_own_components():
+    t = SNTheory(
+        distributions={"x1": Normal()},
+        slopes={"x1": Linear()},
+        populations=[
+            SNPopulation("a", slopes={"x1": BrokenLinear(break_point=0.5)}),
+            SNPopulation("b"),
+        ],
+    )
+    assert component_rows(t) == [
+        "x1 population Normal",
+        "x1 standardization [a] BrokenLinear break_point=0.5 (fixed)",
+        "x1 standardization Linear",
+    ]
 
 
 def test_caller_mutation_has_no_effect():

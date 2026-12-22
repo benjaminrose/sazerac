@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows
 - `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 32 nodes per latent). `Standardization.kinks()` lists non-smooth points, and quadrature splits there (Gauss-Legendre on a window sized from each piece's own conditional), so a second `BrokenLinear` matches the scipy reference to 1e-6, including strongly different slopes on either latent. Two broken-linear standardizations are comparatively slow (about 40x one); `build_model` warns with the new `diagnostics.PerformanceWarning`.
 - `benchmarks/single_population.py`: Roman-scale (15,000 SN) benchmark of compile time, logp+gradient time and nutpie sampling for linear, broken-linear (on linear and on broken-linear truth) and quadratic standardizations; results in `benchmarks/RESULTS.md`.
 - Model building rejects parameter names declared by two components (for example a population param `slope` next to `Linear()`).
+- `summary()` lists every population and standardization component with its class and fixed settings, for example a fixed `BrokenLinear` break point.
 
 ### Changed
 
