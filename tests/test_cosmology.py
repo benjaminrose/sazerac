@@ -6,6 +6,7 @@ import numpy as np
 import pytensor
 import pytensor.tensor as pt
 import pytest
+from pytensor.compile.mode import Mode
 from scipy import integrate
 
 from sazerac import Flatw0waCDM, FlatwCDM, LambdaCDM, components, priors
@@ -261,6 +262,28 @@ def test_impossible_universe_gives_infinite_distance_modulus(Om0, Ok0, z_max):
     assert np.all(np.isposinf(mu.eval(at)))
     for g in pytensor.grad(mu.sum(), [om, ok]):
         assert np.isfinite(g.eval(at))
+
+
+@pytest.mark.parametrize(
+    "Om0, Ok0, possible",
+    [
+        (0.1, -1.1, False),  # no Big Bang: the floored integral is about 2e6
+        (0.3, -0.99, False),  # past the antipode
+        (0.3, 0.16, True),
+        (0.3, -0.5, True),
+        (0.3, 0.0, True),
+    ],
+)
+def test_curved_gradient_is_finite_without_graph_rewrites(Om0, Ok0, possible):
+    # Rewrites can drop a 0 * inf from an unselected branch; other backends may not.
+    om, ok = pt.dscalar("Om0"), pt.dscalar("Ok0")
+    mu = LambdaCDM().distmod(np.array([0.1, 2.5]), Om0=om, Ok0=ok)
+    f = pytensor.function(
+        [om, ok], [mu, *pytensor.grad(mu.sum(), [om, ok])], mode=Mode("py", None)
+    )
+    value, *gradient = f(Om0, Ok0)
+    assert np.all(np.isfinite(value) if possible else np.isposinf(value))
+    assert np.all(np.isfinite(gradient))
 
 
 def test_impossible_only_within_the_data_redshift_range():

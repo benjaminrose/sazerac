@@ -187,8 +187,10 @@ class LambdaCDM(Cosmology):
         impossible = no_big_bang | pt.any(x <= -(np.pi**2))
 
         # Transverse distance = integral * S(x), S = sinh(sqrt x) / sqrt x and its
-        # continuation to x < 0. Near x = 0 the unused branch gets a safe root: a
-        # division by zero there would reach the gradient through the switch.
+        # continuation to x < 0. Unused branches get safe inputs, because an inf there
+        # becomes 0 * inf = NaN in the gradient: without a Big Bang x is about -1e12,
+        # where the unselected sinh overflows, and near x = 0 root would divide by 0.
+        x = pt.switch(impossible, 0.0, x)
         near_flat = pt.abs(x) < 1e-3
         root = pt.sqrt(pt.switch(near_flat, 1.0, pt.abs(x)))
         curved = pt.switch(x > 0.0, pt.sinh(root), pt.sin(root)) / root
