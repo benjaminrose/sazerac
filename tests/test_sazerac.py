@@ -385,12 +385,31 @@ def test_impossible_universe_has_zero_likelihood(x1_slope, slope_values):
     impossible = values | {"Om0": 0.1, "Ok0": -1.1}
     assert np.all(np.isneginf(obs_logp(model, impossible)))
     gradient = model.compile_dlogp()
-    gradient(to_point(model, impossible))  # must not raise
+    assert np.all(np.isfinite(gradient(to_point(model, impossible))))
 
     # Finite when flat and just inside the possible region at the same Om0.
     for possible in ({"Om0": 0.3, "Ok0": 0.0}, {"Om0": 0.1, "Ok0": -0.43}):
         assert np.all(np.isfinite(obs_logp(model, values | possible)))
         assert np.all(np.isfinite(gradient(to_point(model, values | possible))))
+
+
+def test_nan_distances_are_not_treated_as_impossible():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class NaNDistances(FlatLambdaCDM):
+            """A broken cosmology whose distance moduli are all NaN."""
+
+            def distmod(
+                self, z: np.ndarray, **params: pt.TensorVariable
+            ) -> pt.TensorVariable:
+                return super().distmod(z, **params) * np.nan
+
+        data = make_single_population(5, seed=0)
+        model = Sazerac(data, tripp(), NaNDistances()).model
+        assert np.all(np.isnan(obs_logp(model, free_values())))
+    finally:
+        components._restore_registry(snapshot)
 
 
 def test_summary_lists_parameters_and_cosmology():

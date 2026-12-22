@@ -177,6 +177,8 @@ class LambdaCDM(Cosmology):
         x = ok * integral**2
 
         # E^2 is 1 at z = 0, so its minimum is at max(z) or at the stationary point.
+        # The stationary point is a backstop: no known case needs it, because the
+        # integral across such a minimum is already far beyond the antipode.
         z_max = z.max()
         z_stationary = pt.clip(-2.0 * ok / (3.0 * om) - 1.0, 0.0, z_max)
         no_big_bang = (self._e_squared(z_max, om, ok) <= 0.0) | (
@@ -185,9 +187,8 @@ class LambdaCDM(Cosmology):
         impossible = no_big_bang | pt.any(x <= -(np.pi**2))
 
         # Transverse distance = integral * S(x), S = sinh(sqrt x) / sqrt x and its
-        # continuation to x < 0. Unused branches get safe inputs: a NaN or inf there
-        # would reach the gradient through the switch.
-        x = pt.switch(impossible, 0.0, x)
+        # continuation to x < 0. Near x = 0 the unused branch gets a safe root: a
+        # division by zero there would reach the gradient through the switch.
         near_flat = pt.abs(x) < 1e-3
         root = pt.sqrt(pt.switch(near_flat, 1.0, pt.abs(x)))
         curved = pt.switch(x > 0.0, pt.sinh(root), pt.sin(root)) / root

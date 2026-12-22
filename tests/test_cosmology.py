@@ -241,21 +241,26 @@ def test_curved_is_smooth_through_flat(Ok0):
 
 
 @pytest.mark.parametrize(
-    "Om0, Ok0",
+    "Om0, Ok0, z_max",
     [
-        (0.1, -1.1),  # E^2 is about -7 at z = 2.5
-        (0.3, -1.05),  # E^2 is negative near z = 1.3 but positive at z = 2.5
-        (0.3, -0.99),  # E^2 > 0 everywhere, but z = 2.5 is beyond the antipode
-        (0.3, -1.013),  # 2.6 pi around, where the sine is positive again
+        (0.1, -1.1, 2.5),  # E^2 is about -7 at z = 2.5
+        # E^2 < 0 at z = 0.5; the floored integral stays short of the antipode, so
+        # only the E^2 check rules this one out.
+        (0.1, -0.991, 0.5),
+        # E^2 < 0 near z = 1.3 but not at z = 2.5; the antipode check alone would
+        # also rule this one out.
+        (0.3, -1.05, 2.5),
+        (0.3, -0.99, 2.5),  # E^2 > 0 everywhere, but z = 2.5 is past the antipode
+        (0.3, -1.013, 2.5),  # 2.6 pi around, where the sine is positive again
     ],
 )
-def test_impossible_universe_gives_infinite_distance_modulus(Om0, Ok0):
+def test_impossible_universe_gives_infinite_distance_modulus(Om0, Ok0, z_max):
     om, ok = pt.dscalar("Om0"), pt.dscalar("Ok0")
-    mu = LambdaCDM().distmod(np.array([0.1, 2.5]), Om0=om, Ok0=ok)
+    mu = LambdaCDM().distmod(np.array([0.1, z_max]), Om0=om, Ok0=ok)
     at = {om: Om0, ok: Ok0}
     assert np.all(np.isposinf(mu.eval(at)))
     for g in pytensor.grad(mu.sum(), [om, ok]):
-        g.eval(at)  # must not raise
+        assert np.isfinite(g.eval(at))
 
 
 def test_impossible_only_within_the_data_redshift_range():
