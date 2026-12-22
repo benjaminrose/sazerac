@@ -563,9 +563,10 @@ def test_recovers_truth():
     assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
 
 
-# Flatw0waCDM uses other data: seed 2 puts the truth in the 1 to 2% tail even of an
-# independent grid posterior, and the sampler explores that tail slowly, so the case
-# failed there. Nine other data seeds show no bias; 0 is simply the first seed.
+# Flatw0waCDM: data seed 2 puts the truth near the 1% tail of an independent grid
+# posterior (inside its 99.7% interval), where default sampling diverged and missed it.
+# Seed 0 is the first seed; nine other seeds show no bias. target_accept=0.95 is for
+# the long w0-wa tail.
 @pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
 @pytest.mark.slow
 @pytest.mark.parametrize(

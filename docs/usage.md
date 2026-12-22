@@ -1,6 +1,6 @@
 # Usage
 
-Sazerac is pre-alpha. The usage guide and CLI reference arrive with the loaders, spec files and CLI (design build step 8).
+Sazerac is pre-alpha. A CLI reference will follow with the loaders, spec files and CLI.
 
 ## Fitting several cosmologies
 
