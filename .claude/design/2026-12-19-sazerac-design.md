@@ -4,6 +4,8 @@ Status: approved 2026-12-19. **Revision 2 approved 2026-12-20:** nonlinear stand
 
 **Revision 3 approved 2026-12-21:** model graph output moves from the v2 ideas into v1 (§5.5, §5.8, §5.10, §9, §10, §11, §13).
 
+**Revision 4 approved 2026-12-21:** `replace()` for building variants (§5.5); flat wCDM, flat w0waCDM and curved ΛCDM move ahead of mixtures, because fitting several cosmologies to the same data and SN theory is the standard analysis (§5.3, §8, §10, §11, §13).
+
 ## 1. Intent
 
 Sazerac lets a user describe a Type Ia supernova cosmology analysis in astrophysical terms and handles the statistics. The user works with three objects (data, SN theory, cosmology) and selects components by their astrophysical meaning. Sazerac compiles those declarations into a correct hierarchical Bayesian model in PyMC: latent true values, mixtures and their marginalization, selection, systematics and cosmology sampling.
@@ -160,6 +162,21 @@ Names in this example are illustrative; final names are the builder's call withi
 - **External constraints:** a built-in Gaussian prior on cosmological parameters (Banana Split's BAO+CMB prior on (Ωm, w0, wa)), plus an interface for arbitrary external log-likelihood terms that a user or later release supplies.
 - AstroPy computes reference distances in tests and in fixed-cosmology runs.
 
+**Core cosmologies (build step 3c).** Class and parameter names follow AstroPy where it has the parameter. None includes radiation, as in `FlatLambdaCDM`.
+
+| Class | Sampled parameters and default priors |
+| --- | --- |
+| `FlatLambdaCDM` (exists) | `Om0` ~ U(0, 1) |
+| `FlatwCDM` | `Om0` ~ U(0, 1), `w0` ~ U(−2, 0) |
+| `Flatw0waCDM` | `Om0` ~ U(0, 1), `w0` ~ U(−10, 5), `wa` ~ U(−20, 10) |
+| `LambdaCDM` | `Om0` ~ U(0, 1), `Ok0` ~ U(−1.2, 2); Ω_Λ = 1 − Ωm − Ωk |
+
+- The `w0`, `wa` and `Ok0` ranges are the DES-SN5YR chain priors (arXiv:2401.02929, Table 3; the Ωk range is its SN-only variation). They are wide because SNe alone constrain these parameters weakly. Users override any of them with `priors=`.
+- `Flatw0waCDM` does not impose w0 + wa < 0, so with wide priors it includes models whose dark energy dominates at early times. This matters when combining with CMB or BAO data; the external-constraint work in step 7 revisits it.
+- Curvature enters through the transverse comoving distance (sinh for Ωk > 0, sin for Ωk < 0), with a series near Ωk = 0 so that the value and gradient are smooth through the flat case.
+- Some (Ωm, Ωk) pairs have no Big Bang: E² reaches zero or below within the redshift range of the data. Those points, and points beyond the antipode of a closed universe, have zero likelihood.
+- No step of the distance integral is wider than 0.25 in redshift. Today a step spans the whole gap between neighboring SNe; with a sparse sample and extreme w0, wa that gives errors up to 0.02 mag (8e-7 mag with the limit).
+
 ### 5.4 Systematics
 
 Each systematic lives in the object it affects (data/telescope in `SNData`, astrophysical in `SNTheory`, cosmological in `Cosmology`) and enters in one of three forms:
@@ -185,6 +202,14 @@ Marginalizing within one fit is preferred whenever possible.
 - `sample(...)` runs NUTS and returns `InferenceData` with posterior, sample stats, per-SN pointwise log-likelihood, optional prior and posterior predictive draws, and the serialized model description.
 - `summary()` shows the resolved model: components, parameters, priors, shared/own table.
 - `save()` / `load()`: results as NetCDF with the model description stored alongside, enough to rebuild the model.
+- `replace(...)`: a new, unsampled `Sazerac` with the named parts changed and everything else carried over; the original is unchanged. It takes `data`, `theory`, `cosmology` and `name`, plus every `SNTheory` argument as a shortcut:
+
+  ```python
+  wcdm = analysis.replace(cosmology=FlatwCDM(), name="flat_wcdm")
+  broken = analysis.replace(slopes={"x1": BrokenLinear(break_point=0.0)}, name="broken")
+  ```
+
+  `SNTheory.replace(...)` does the same for a theory alone. `distributions` and `slopes` are merged by observable, so the example keeps the slope of c. `populations` is replaced as a whole. Giving `theory` together with an `SNTheory` argument is an error, as is an unknown argument. Without `name`, the original name is kept. Removing an observable needs a new `SNTheory`.
 - `graph()` and `save_graph(path)`: the model graph of what is sampled, grouped by role (§5.10).
 - `simulate(params)`: draw a synthetic dataset from the declared model (for posterior predictive checks and self-consistency tests).
 - Plot helpers: corner plots of selected parameters; predictive-vs-observed histograms of m_B − μ(z), x1, c in redshift bins (Banana Split Fig. 1); binned Hubble residuals vs x1 and c (Figs. 2–3); per-SN population membership.
@@ -341,7 +366,7 @@ Escape hatch: after `build()`, `.model` exposes the PyMC model for direct edits,
 ## 8. Validation and acceptance
 
 - **Unit tests** per component and per data loader.
-- **Distances**: built-in cosmologies match AstroPy distance moduli to a tight tolerance over 0.01 < z < 2.5.
+- **Distances**: built-in cosmologies match AstroPy distance moduli to a tight tolerance over 0.01 < z < 2.5, including for a single SN at z = 2.5 and across the default prior ranges; curved ΛCDM matches flat ΛCDM at Ωk = 0 with a finite gradient. Curved distances are checked against direct numerical integration, and against AstroPy only for ΩΛ ≥ 0: AstroPy 8.0.1's `LambdaCDM` returns NaN or wrong distances for ΩΛ < 0, which the default `Ok0` prior allows.
 - **Self-consistency**: `simulate` then fit recovers parameters (pulls consistent with unit width) for a small two-population model.
 - **Independent-simulation bias test**: many SNANA realizations (realistic selection, true exponential dust, known truth) run through Sazerac; report bias and pulls per parameter. Banana Split's lesson: testing on self-simulated data is too easy.
 - **DES-SN5YR acceptance** (first): on the public DES-SN5YR data, flat ΛCDM SN-only Ω_M consistent with the published 0.352 ± 0.017 within uncertainties, with classification handled by the contaminant component. The same spec runs on the 2025 reanalysis data.
@@ -360,10 +385,11 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 2. **Core interfaces.** Prior declarations; Population, Standardization and Cosmology interfaces; component registry and spec round-trip for priors and components; `SNData` core form (observables, per-SN covariance: full, diagonal or pairwise; validation) and generic constructor. Plan: plan 1.
 3. **Single population end to end.** `SNTheory` with shared-by-default properties and `summary()`; sampled flat ΛCDM with in-graph distance modulus matching AstroPy; builder with marginalized latents; linear, broken-linear and quadratic standardizations; `Sazerac` build, sample (nutpie) and convergence diagnostics; 15,000-SN CPU benchmark. Plan: plan 1.
 3b. **Model graph.** `obs` sampling function and the `observations` input (§5.10); `graph()` and `save_graph()` with role boxes for the step-3 components; tests that a known spec produces the expected nodes, edges and boxes. Plan: plan 2.
+3c. **Variants and core cosmologies.** Two pull requests: `replace()` on `SNTheory` and `Sazerac` (§5.5); then `FlatwCDM`, `Flatw0waCDM` and `LambdaCDM` with the integration-step limit (§5.3), parameter-recovery tests, and the usage guide's list of cosmologies extended. Plan: `.claude/plans/2026-12-21-plan3-variants-cosmologies.md`.
 4. **Mixtures and contaminants.** Multiple populations with shared/own resolution and per-population parameter names; Gaussian-mixture forms; log-sum-exp over populations and type; the non-Ia component with fitted fraction or calibrated type probability; `order_by` ordering (build fails without it for same-form populations); offset-prior opt-out; label-switching and collapse diagnostics; per-SN membership and type probabilities; LOO comparison.
 5. **Environment.** Host-dependent populations (binned and linear trends in host properties, host mass as a latent); `VaryWith` (survey, redshift bins, host-mass side); host-mass step with fitted location, uncertain mass side marginalized, Rigault et al. (2013) redshift decay; per-survey dispersion with simplex split; extra per-population dispersion.
 6. **Selection and systematics.** Selection component interface; host-dependent selection rules (§5.9); `ErfSelection` (closed form) and `TabulatedSelection` (numerical); normalization over the full mixture inside the pointwise likelihood; systematics nuisance parameters from supplied derivatives.
-7. **Cosmologies and external terms.** ΛCDM with curvature, wCDM, w0–wa, q0–j0, distance-modulus spline; Gaussian prior on cosmological parameters; external likelihood-term interface.
+7. **Other cosmologies and external terms.** q0–j0, distance-modulus spline; Gaussian prior on cosmological parameters; external likelihood-term interface.
 8. **DES-SN5YR end to end.** DES-SN5YR and SNANA simulation loaders; `data1 + data2`; `save()`/`load()`; analysis spec files, templates and the CLI (§5.8); posterior exploration module (corner, trace, rank, LOO, `compare`, `plot_compare`, predictive plots); `simulate()`; SNANA bias tests on DES-like simulations; DES-SN5YR acceptance; narrative usage docs with DES as the first tutorial.
 9. **Color and Banana Split.** Color as intrinsic plus dust with separate slopes; exact exponential dust marginalization tested against quadrature; Union3.1 loader; Banana Split acceptance with published offset priors and with neutral `order_by` defaults; mode-collapse test.
 10. **Remaining loaders and validation.** SNCosmo (x0 → m_B) and Pantheon+ (statistical only, with warning) loaders; remaining §8 validation.
@@ -372,6 +398,8 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 ## 11. Defaults chosen
 
 - Shared-by-default properties with per-population overrides.
+- (rev. 4) `replace()` keeps the original name when none is given.
+- (rev. 4) Zero likelihood, not an error, for sampled cosmologies with no Big Bang.
 - `order_by` required when populations share form; building fails without it.
 - Loaders without derivative-form systematics load statistical uncertainties only, with a warning.
 - Standardization slopes parameterized as tan(angle), as in UNITY.
@@ -389,7 +417,7 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 
 ## 12. Left to the builder
 
-- Final class and argument names within the structure of §5.
+- Final class and argument names within the structure of §5, except those §5.3 and §5.5 fix.
 - Internal representation between declarations and the PyMC model.
 - Numerical integration scheme for distances (must meet the AstroPy tolerance test).
 - Quadrature node counts and the dust-latent quadrature scheme (must meet the accuracy tests in §6).
@@ -398,6 +426,10 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 
 ## 13. Open
 
+- Resolved (rev. 4): curved ΛCDM samples `Ok0`, not `Ode0`; 0 means flat, and DES quotes it.
+- Resolved (rev. 4): `replace(distributions={...})` and `replace(slopes={...})` merge by observable.
+- Resolved (rev. 4): default `w0`, `wa` and `Ok0` priors are the wide DES-SN5YR ranges, not DESI's narrower ones, which would exclude the DES SN-only `wa`.
+- For step 8: one `analysis.yaml` should be able to list several cosmologies sharing one data and theory section; to be designed with §5.8.
 - Resolved (rev. 3): `graphviz` is a core dependency, since the graph is a routine check.
 - Resolved (rev. 3): when `dot` is missing, `sazerac run` writes `model.dot` and warns; it does not fail.
 - Resolved (rev. 2): spec files are YAML (adds PyYAML).

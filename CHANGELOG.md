@@ -29,6 +29,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Design revision 4 and plan 3: `replace()` for variants, and flat wCDM, flat w0waCDM and curved ΛCDM ahead of mixtures.
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
 - `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
 
