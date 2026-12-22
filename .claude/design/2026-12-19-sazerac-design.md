@@ -6,6 +6,8 @@ Status: approved 2026-12-19. **Revision 2 approved 2026-12-20:** nonlinear stand
 
 **Revision 4 approved 2026-12-21:** `replace()` for building variants (§5.5); flat wCDM, flat w0waCDM and curved ΛCDM move ahead of mixtures, because fitting several cosmologies to the same data and SN theory is the standard analysis (§5.3, §8, §10, §11, §13).
 
+**Revision 5 approved 2026-12-22:** outliers and photometric contaminants become two separate components, with a limit on type probabilities (§5.1, §5.2, §6, §8, §13); how populations are ordered, named and offset (§5.2); simulation-based contaminant models, tutorials and release skills placed in the build order (§10).
+
 ## 1. Intent
 
 Sazerac lets a user describe a Type Ia supernova cosmology analysis in astrophysical terms and handles the statistics. The user works with three objects (data, SN theory, cosmology) and selects components by their astrophysical meaning. Sazerac compiles those declarations into a correct hierarchical Bayesian model in PyMC: latent true values, mixtures and their marginalization, selection, systematics and cosmology sampling.
@@ -83,7 +85,7 @@ One internal form; loaders map each release onto it.
 - **Uncertain covariates**: used to split or weight, with errors (host stellar mass).
 - **Exact covariates**: redshift and survey label.
 - Host properties used in the theory (host mass, sSFR) are uncertain covariates; when a population trend depends on one continuously, it gets a latent true value like an observable.
-- **Type probability** (optional): a per-SN probability of being a SN Ia from a photometric classifier (DES: SuperNNova `PROB_SNNV19`). Validated to lie in [0, 1]. SNe without one (for example spectroscopically typed) are handled by §5.2's contaminant component.
+- **Type probability** (optional): a per-SN probability of being a SN Ia from a photometric classifier (DES: SuperNNova `PROB_SNNV19`). Validated to lie in [0, 1]. A value of 0 or 1 is not treated as certain (§5.2). SNe without one (for example spectroscopically typed) have no contaminant term, only the outlier term. When every value is 1 the sample is treated as spectroscopic.
 
 Redshift column name is configurable (no hard-coded `z`).
 
@@ -111,14 +113,17 @@ Redshift column name is configurable (no hard-coded `z`).
 - Latent population distribution for each observable (for example x1 ~ Normal).
 - Color as a sum of latent components: an intrinsic component and a dust component (Banana Split: c = c_B + c_R, c_B ~ Normal, c_R ~ Exponential). Each component may have its own standardization slope.
 - Standardization terms: per-observable or per-color-component magnitude shifts. Built-in forms in v1: linear (slope parameterized as tan(angle), following UNITY), broken linear (two slopes and a fitted or fixed break) and quadratic. Users may add other nonlinear forms (§7).
-- Absolute magnitude: one population is the reference; others are offsets.
+- Absolute magnitude: one population is the reference; others may declare an offset (`magnitude_offset`, build step 4).
 - Host-mass step: location fitted, size at z = 0, fractional high-z asymptote, redshift decay of Rigault et al. (2013) as used in Banana Split Eq. 2.
 - Unexplained dispersion: per survey, split across observables by a simplex; optional extra dispersion per population.
-- **Contaminants and outliers: one non-Ia component.** A broad mixture component representing objects that are not normal SNe Ia (misclassified transients, peculiar SNe, outliers). Each SN's prior weight on it comes from one of two sources:
-  - a fitted fraction, for SNe without a type probability (Union3.1, Banana Split, spectroscopically typed objects, which can still be misclassified);
-  - the data's type probability, passed through a fitted calibration (DES's S_CC scaling of P_CC by default, with a documented prior), for photometrically classified SNe.
+- **Outliers.** A broad mixture component for objects, bright or faint, that no other component describes. It is on by default and `outliers=False` removes it. It is not standardized: an uncorrelated Gaussian centered on the SN Ia mean magnitude, x1 = 0 and c = 0, with fitted widths (the UNITY form; priors from Banana Split, Table 9). Its fraction is fitted, with prior Beta(1, 99): about 1% or less is expected in a spectroscopic sample.
+- **Contaminants.** Misclassified transients in a photometric sample. This component is in the model only when the theory declares it and some type probability is below 1. Each SN's weight comes from its type probability P:
+  - 1 - P is limited to [0.001, 0.999] by default (`probability_limit`), because a classifier can be confidently wrong. A limit d gives every SN reported as a certain Ia a contaminant weight of about S x d, so a limit of 0.01 would compete with the outlier fraction;
+  - the result is scaled by a fitted S as in BBC (Kessler & Scolnic 2017, Eqs. 6 and 7), with prior U(0, 10).
 
-  Both sources can appear in one dataset (DES photometric sample plus spectroscopic low-z sample). The component's own form is replaceable. The default follows the published contaminant models, reviewed when build step 4 is planned: Kessler & Scolnic (2017, ApJ 836, 56; BBC's contaminant population), Vincenzi et al. (2022, 2024; redshift-dependent fits to contaminant Hubble residuals for DES) and more recent descriptions of the contaminant distribution. It describes the observed contaminant distribution, so it carries no selection normalization of its own.
+  The default distribution is DES's fitted alternative to its simulation-based one (Hlozek et al. 2012; Vincenzi et al. 2023): the contaminants use the SN Ia standardization, and the mean and scatter of their Hubble residuals are quadratic in redshift. The distribution, and S as a function of redshift, are replaceable without changing the builder, because contamination at z > 1 is not yet known for Roman. A replacement must be a sum of Gaussians whose parameters are smooth functions; DES's binned simulation map is not smooth enough for gradient-based sampling.
+
+  Type probabilities that are not all 1 and not used by the theory give a `UserWarning`. Neither component carries a selection normalization of its own, since both describe observed distributions.
 
 **Host-dependent populations.** Population parameters (latent means and widths of x1 and c, population fractions) can depend on host properties, because SN Ia light-curve parameters correlate with their hosts (Hamuy et al. 2000; Sullivan et al. 2010). Two forms:
 
@@ -129,7 +134,9 @@ Redshift column name is configurable (no hard-coded `z`).
 
 **Fractions.** How the population mix varies: constant, `VaryWith("z_bin", "host_mass_bin")` as in Banana Split, or a smooth function.
 
-**Identification.** When two or more populations have the same form, the user must give `order_by` (for example `order_by="x1"`), and the builder enforces an ordering constraint on that property's population means. Building fails without it. Offset priors (Banana Split's overlapping-but-shifted prior ranges) are available only as an explicit opt-out for replicating a published analysis. The documentation states that offset priors bias tests of whether modes are distinguishable, because they prevent components from merging.
+**Identification.** When two or more populations have the same form, the user must give `order_by` (for example `order_by="x1"`), and the builder enforces an ordering constraint on that property's population means: populations are listed in ascending order. Building fails without it. Offset priors (Banana Split's overlapping-but-shifted prior ranges) are available only as an explicit opt-out, `identified_by_priors=True`, for replicating a published analysis. This needs clear documentation and a tutorial. The documentation states that offset priors bias tests of whether modes are distinguishable, because they prevent components from merging.
+
+**Parameter names.** Shared parameters have no suffix (`x1_mu`); a population's own ones end in its name (`x1_mu_fast`).
 
 **Example (Banana Split nominal model):**
 
@@ -140,7 +147,7 @@ theory = SNTheory(
     dust_slope=Linear(vary_with="host_mass_bin"),          # β_R low/high
     host_mass_step=HostMassStep(location="fit", z_evolution="Rigault13"),
     dispersion=UnexplainedDispersion(vary_with="survey", split=Simplex()),
-    non_ia=NonIa(),                                        # outliers; fitted fraction
+    outliers=Outliers(),                                   # the default; fitted fraction
     populations=[
         SNPopulation("fast", x1=Normal(), intrinsic_color=Normal(), x1_slope=Linear(),
                      M=Offset(), extra_dispersion=True),
@@ -306,7 +313,7 @@ Selection is a component per survey, because real selection is more than a magni
 - For each observable: its population (`x1_mu`, `x1_sigma`) and its standardization (`x1_slope`, or `x1_slope_low`, `x1_slope_high`, `x1_break_point`), with angle parameters inside the box of the slope they define.
 - Data and likelihood (`observations`, `obs`).
 
-Later build steps add their own boxes: one per population and the non-Ia component (step 4), environment terms (step 5), selection and systematics nuisances (step 6). Each such step adds a test that its parameters land in the right box.
+Later build steps add their own boxes: one per population, outliers and contaminants (step 4), environment terms (step 5), selection and systematics nuisances (step 6). Each such step adds a test that its parameters land in the right box.
 
 **Interface.** `Sazerac.graph(**kwargs)` returns a `graphviz.Digraph`, which displays inline in Jupyter; its keyword arguments are `var_names` and `graph_attr`. `Sazerac.save_graph(path)` chooses the format from the extension. `.dot` needs only the Python package; `.svg`, `.pdf` and `.png` need the Graphviz `dot` program, and a missing `dot` raises an error that names how to install it. Building the graph never samples.
 
@@ -325,7 +332,7 @@ Later build steps add their own boxes: one per population and the non-Ia compone
   - Gaussian latents (x1, intrinsic color) convolved with the Gaussian measurement covariance give a multivariate normal.
   - The exponential dust latent (c_R ≥ 0, entering m_B and c linearly) is integrated exactly: after completing the square it is a one-sided Gaussian integral, giving a closed form in the log normal CDF. **Exact exponential dust, not a Gaussian-mixture approximation.** Implementations must use numerically stable log-CDF functions and be tested against numerical quadrature, including tails.
 - Measurement covariance: per-SN K×K covariance plus unexplained dispersion.
-- Mixture marginalization over SN type (Ia or contaminant), populations and host-mass side, with discrete labels summed out analytically (log-sum-exp).
+- Mixture marginalization over type (Ia, outlier or contaminant), populations and host-mass side, with discrete labels summed out analytically (log-sum-exp).
 - **Hybrid marginalization for standardizations.** Each standardization either supplies a closed-form marginal or is integrated numerically; either way no per-SN parameters are sampled and the pointwise log-likelihood stays marginal.
   - Linear: closed form (part of the multivariate normal above).
   - Broken linear on a Gaussian latent: closed form. The integral over the latent splits at the break into two truncated-Gaussian terms, each a multivariate normal density times a normal CDF, combined with log-sum-exp in log space.
@@ -338,7 +345,7 @@ Later build steps add their own boxes: one per population and the non-Ia compone
 - **Population components must declare an analytically marginalizable form:** Gaussian, mixture of Gaussians, or one-sided exponential, with at most one exponential latent per SN per mixture component. Other distributions need sampled latents with post-hoc integration; that path is out of scope for v1 (a user can instead supply a Gaussian-mixture approximation).
 - Benchmark: a synthetic Banana-Split-like model with 15,000 SNe, timed on CPU with nutpie, tracked from the first end-to-end model onward.
 - Ordering constraint for identification.
-- Selection effects (§5.9): a selection component per survey. The selection normalization is integrated over the full mixture (SN Ia populations × host-mass side, with binned fractions; the non-Ia component is excluded, §5.2) and is included in each SN's pointwise log-likelihood. *(Builder-check call.)*
+- Selection effects (§5.9): a selection component per survey. The selection normalization is integrated over the full mixture (SN Ia populations × host-mass side, with binned fractions; outliers and contaminants are excluded, §5.2) and is included in each SN's pointwise log-likelihood. *(Builder-check call.)*
 - Pointwise log-likelihood for LOO and Bayes factors is **marginal over each SN's latent true values**: log ∫ p(obs_i | true) p(true | populations) d(true), with selection included. It falls directly out of the hybrid marginalization above. (A term conditional on latents would not see the population mixture and could not compare numbers of modes.) The selection normalization for `ErfSelection` with exponential dust is also closed form (a one-sided integral of a normal CDF against an exponential); other selection forms use quadrature.
 - Sampled cosmology via numerical integration of 1/E(z).
 - Nuisance parameters for systematics via supplied derivatives.
@@ -386,12 +393,12 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 3. **Single population end to end.** `SNTheory` with shared-by-default properties and `summary()`; sampled flat ΛCDM with in-graph distance modulus matching AstroPy; builder with marginalized latents; linear, broken-linear and quadratic standardizations; `Sazerac` build, sample (nutpie) and convergence diagnostics; 15,000-SN CPU benchmark. Plan: plan 1.
 3b. **Model graph.** `obs` sampling function and the `observations` input (§5.10); `graph()` and `save_graph()` with role boxes for the step-3 components; tests that a known spec produces the expected nodes, edges and boxes. Plan: plan 2.
 3c. **Variants and core cosmologies.** Two pull requests: `replace()` on `SNTheory` and `Sazerac` (§5.5); then `FlatwCDM`, `Flatw0waCDM` and `LambdaCDM` with the integration-step limit (§5.3), parameter-recovery tests, and the usage guide's list of cosmologies extended. Plan: `.claude/plans/2026-12-21-plan3-variants-cosmologies.md`.
-4. **Mixtures and contaminants.** Multiple populations with shared/own resolution and per-population parameter names; Gaussian-mixture forms; log-sum-exp over populations and type; the non-Ia component with fitted fraction or calibrated type probability; `order_by` ordering (build fails without it for same-form populations); offset-prior opt-out; label-switching and collapse diagnostics; per-SN membership and type probabilities; LOO comparison.
+4. **Mixtures and contaminants.** Multiple populations with shared/own resolution and per-population parameter names; Gaussian-mixture forms; log-sum-exp over populations and type; per-population magnitude offsets; outliers with a fitted fraction; contaminants weighted by calibrated type probabilities; `order_by` ordering (build fails without it for same-form populations); offset-prior opt-out; label-switching and collapse diagnostics; per-SN membership and type probabilities; LOO comparison; a tutorial on populations and `identified_by_priors`. Five pull requests. Plan: `.claude/plans/2026-12-22-plan4-mixtures-contaminants.md`.
 5. **Environment.** Host-dependent populations (binned and linear trends in host properties, host mass as a latent); `VaryWith` (survey, redshift bins, host-mass side); host-mass step with fitted location, uncertain mass side marginalized, Rigault et al. (2013) redshift decay; per-survey dispersion with simplex split; extra per-population dispersion.
 6. **Selection and systematics.** Selection component interface; host-dependent selection rules (§5.9); `ErfSelection` (closed form) and `TabulatedSelection` (numerical); normalization over the full mixture inside the pointwise likelihood; systematics nuisance parameters from supplied derivatives.
 7. **Other cosmologies and external terms.** q0–j0, distance-modulus spline; Gaussian prior on cosmological parameters; external likelihood-term interface.
-8. **DES-SN5YR end to end.** DES-SN5YR and SNANA simulation loaders; `data1 + data2`; `save()`/`load()`; analysis spec files, templates and the CLI (§5.8); posterior exploration module (corner, trace, rank, LOO, `compare`, `plot_compare`, predictive plots); `simulate()`; SNANA bias tests on DES-like simulations; DES-SN5YR acceptance; narrative usage docs with DES as the first tutorial.
-9. **Color and Banana Split.** Color as intrinsic plus dust with separate slopes; exact exponential dust marginalization tested against quadrature; Union3.1 loader; Banana Split acceptance with published offset priors and with neutral `order_by` defaults; mode-collapse test.
+8. **DES-SN5YR end to end.** DES-SN5YR and SNANA simulation loaders; `data1 + data2`; `save()`/`load()`; analysis spec files, templates and the CLI (§5.8); posterior exploration module (corner, trace, rank, LOO, `compare`, `plot_compare`, predictive plots); `simulate()`; SNANA bias tests on DES-like simulations; DES-SN5YR acceptance; narrative usage docs with DES as the first tutorial; contaminant models from simulations, first as priors on the quadratic form and, if that is too simple, as a Gaussian mixture fitted to the simulation; skills for version bumps and releases.
+9. **Color and Banana Split.** Color as intrinsic plus dust with separate slopes; exact exponential dust marginalization tested against quadrature; Union3.1 loader; Banana Split acceptance with published offset priors and with neutral `order_by` defaults; mode-collapse test; Banana Split tutorial.
 10. **Remaining loaders and validation.** SNCosmo (x0 → m_B) and Pantheon+ (statistical only, with warning) loaders; remaining §8 validation.
 11. **Bayes factors and extensions.** Evidence estimate (measure SMC cost at Roman scale first); `check_component`; extension documentation.
 
@@ -426,6 +433,9 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 
 ## 13. Open
 
+- Resolved (rev. 5): outliers and contaminants are separate components. Outliers are on by default; contaminants need type probabilities.
+- Resolved (rev. 5): type probabilities are limited to 0.001-0.999 by default, chosen from simulated fits recorded in plan 4.
+- For step 8 and Roman: whether S needs to vary with redshift at z > 1.
 - Resolved (rev. 4): curved ΛCDM samples `Ok0`, not `Ode0`; 0 means flat, and DES quotes it.
 - Resolved (rev. 4): `replace(distributions={...})` and `replace(slopes={...})` merge by observable.
 - Resolved (rev. 4): default `w0`, `wa` and `Ok0` priors are the wide DES-SN5YR ranges, not DESI's narrower ones, which would exclude the DES SN-only `wa`.
@@ -438,7 +448,7 @@ Each step gets an implementation plan in `.claude/plans/`; a step is done when i
 - Resolved (rev. 2): `run` refuses an existing run directory unless `--overwrite` is given.
 - Resolved (rev. 2): Python floor lowered to 3.12, the oldest version all dependencies support; CI tests 3.12 to 3.14.
 - Resolved (rev. 2): Python API names are `Sazerac.from_spec(source)` (path or dict) and `to_spec(path=None)` (returns the dict, writes when given a path). `save()`/`load()` remain for results.
-- Resolved (rev. 2): DES-SN5YR is the first acceptance target, Banana Split second. One non-Ia component serves outliers and contaminants, with a fitted fraction or a calibrated type probability per SN; spectroscopically typed SNe can be misclassified too. The type-probability calibration (S_CC) is fitted by default.
+- Resolved (rev. 2): DES-SN5YR is the first acceptance target, Banana Split second. One non-Ia component serves outliers and contaminants, with a fitted fraction or a calibrated type probability per SN (superseded in rev. 5); spectroscopically typed SNe can be misclassified too. The type-probability calibration (S_CC) is fitted by default.
 - Resolved (rev. 2): selection is a component (§5.9), because real selection includes host-redshift efficiency and population-dependent terms. Host-only selection factors cancel only for host properties the populations are conditioned on, since SN parameters correlate with hosts.
 - Resolved (rev. 2): `run` accepts overrides of sampler settings and data paths (§5.8), recorded in the resolved spec; `--strict` makes failed diagnostics exit nonzero.
 Resolved:
