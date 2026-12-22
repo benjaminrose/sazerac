@@ -1,8 +1,10 @@
 """Tests for parameter groups and the model graph drawn with role boxes."""
 
 import re
+import shutil
 
 import pymc as pm
+import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from synthetic import make_single_population
 from test_sazerac import broken_theory, tripp
@@ -11,9 +13,11 @@ from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNTheory, components, priors
 from sazerac.builder import parameter_groups
 from sazerac.graph import graph_layout, model_graph
 from sazerac.populations import GaussianForm, Normal, Population
-from sazerac.standardizations import Linear
+from sazerac.standardizations import Linear, Quadratic
 
 DATA_BOX = "cluster_Data and likelihood"
+# A DOT node name, quoted when it is not a plain identifier.
+ID = r'"[^"]*"|[^\s"]+'
 
 
 def analysis(theory=None, cosmology=None) -> Sazerac:
@@ -32,20 +36,24 @@ def node_boxes(source: str) -> list[tuple[str, tuple[str, ...]]]:
             stack.append(opened[1] or opened[2])
         elif re.match(r"\t+\}$", line):
             stack.pop()
-        elif node := re.match(r"\t+(\w+) \[label=", line):
-            if node[1] != "graph":
-                out.append((node[1], tuple(stack)))
+        elif node := re.match(rf"\t+({ID}) \[label=", line):
+            out.append((node[1].strip('"'), tuple(stack)))
+    assert out and len(out) == source.count("[label="), "unparsed node statement"
+    assert not stack, "unbalanced subgraphs"
     return out
 
 
 def node_statements(source: str) -> list[tuple[str, str]]:
     """Return each node with all of its attributes (label, shape, style)."""
-    found = re.findall(r"^\t+(\w+) \[(label=.*?)\]$", source, re.M | re.S)
-    return sorted((name, attrs) for name, attrs in found if name != "graph")
+    found = re.findall(rf"^\t+({ID}) \[(label=.*?)\]$", source, re.M | re.S)
+    assert found and len(found) == source.count("[label="), "unparsed node statement"
+    return sorted((name.strip('"'), attrs) for name, attrs in found)
 
 
 def edge_statements(source: str) -> list[tuple[str, str]]:
-    return sorted(re.findall(r"^\t+(\w+) -> (\w+)$", source, re.M))
+    found = re.findall(rf"^\t+({ID}) -> ({ID})$", source, re.M)
+    assert found and len(found) == source.count(" -> "), "unparsed edge statement"
+    return sorted((tail.strip('"'), head.strip('"')) for tail, head in found)
 
 
 def test_parameter_groups_tripp():
@@ -153,7 +161,8 @@ def assert_matches_pymc(s: Sazerac) -> None:
     ours, theirs = s.graph().source, pm.model_to_graphviz(s.model).source
     assert node_statements(ours) == node_statements(theirs)
     assert edge_statements(ours) == edge_statements(theirs)
-    assert [n for n, _ in node_statements(ours)] == sorted(s.model.named_vars)
+    drawn = sorted(name.replace(":", "&") for name in s.model.named_vars)
+    assert [n for n, _ in node_statements(ours)] == drawn
     assert ("observations", "obs") in edge_statements(ours)
 
 
@@ -163,6 +172,42 @@ def test_graph_matches_pymc_tripp():
 
 def test_graph_matches_pymc_broken_linear():
     assert_matches_pymc(analysis(broken_theory(None)))
+
+
+def test_graph_matches_pymc_quadratic():
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": Quadratic(), "c": Linear()},
+    )
+    assert_matches_pymc(analysis(theory))
+
+
+def test_graph_matches_pymc_user_component_with_colon():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class ColonNamed(Population):
+            params = {"mean:x1": priors.Normal(0, 5), "width": priors.HalfNormal(1)}
+
+            def form(self, **params):
+                return GaussianForm(params["mean:x1"], params["width"])
+
+            def draw(self, rng, size, **params):
+                return rng.normal(params["mean:x1"], params["width"], size)
+
+        s = analysis(
+            SNTheory(
+                distributions={"x1": ColonNamed(), "c": Normal()},
+                slopes={"x1": Linear(), "c": Linear()},
+            )
+        )
+        assert_matches_pymc(s)
+        source = s.graph().source
+        box = ("cluster_x1 population: ColonNamed",)
+        assert ("x1_mean&x1", box) in node_boxes(source)
+        assert ("x1_mean&x1", "obs") in edge_statements(source)
+    finally:
+        components._restore_registry(snapshot)
 
 
 def test_var_names_keeps_only_those_nodes_and_boxes():
@@ -179,3 +224,62 @@ def test_model_graph_passes_graph_attr():
     groups = parameter_groups(s.theory, s.cosmology)
     graph = model_graph(s.model, groups, graph_attr={"rankdir": "LR"})
     assert graph.graph_attr == {"rankdir": "LR"}
+
+
+@pytest.mark.parametrize("extension", [".dot", ".gv"])
+def test_save_source_without_dot_program(tmp_path, monkeypatch, extension):
+    monkeypatch.setenv("PATH", "")
+    s = analysis()
+    path = tmp_path / f"model{extension}"
+    assert s.save_graph(str(path)) == path
+    assert path.read_text() == s.graph().source
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="needs Graphviz dot")
+@pytest.mark.parametrize(
+    ("name", "magic"),
+    [("model.SVG", b"<?xml"), ("model.pdf", b"%PDF"), ("model.png", b"\x89PNG")],
+)
+def test_save_rendered(tmp_path, name, magic):
+    out = analysis().save_graph(tmp_path / name)
+    assert out == tmp_path / name
+    assert out.read_bytes().startswith(magic)
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+
+
+def test_save_graph_passes_graph_options(tmp_path):
+    out = analysis().save_graph(tmp_path / "model.dot", var_names=["x1_slope"])
+    assert "x1_slope" in out.read_text()
+    assert "obs" not in out.read_text()
+
+
+def test_missing_dot_message(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(RuntimeError) as error:
+        analysis().save_graph(tmp_path / "model.svg")
+    for text in [
+        "brew install graphviz",
+        "conda install -c conda-forge graphviz",
+        "apt install graphviz",
+        ".dot",
+    ]:
+        assert text in str(error.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("path_variable", ["", None])
+def test_unsupported_extension(tmp_path, monkeypatch, path_variable):
+    if path_variable is not None:
+        monkeypatch.setenv("PATH", path_variable)
+    with pytest.raises(ValueError, match=r"\.dot.*\.png"):
+        analysis().save_graph(tmp_path / "model.jpg")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["model.dot", "model.svg"])
+def test_missing_directory(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(FileNotFoundError, match="nope"):
+        analysis().save_graph(tmp_path / "nope" / name)
+    assert list(tmp_path.iterdir()) == []

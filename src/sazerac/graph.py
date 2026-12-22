@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 import graphviz
 import pymc as pm
@@ -13,8 +15,9 @@ from pymc.model_graph import (
     update_node_formatters,
 )
 
-__all__ = ["graph_layout", "model_graph"]
+__all__ = ["GRAPH_FORMATS", "graph_layout", "model_graph", "save_graph"]
 
+GRAPH_FORMATS: tuple[str, ...] = (".dot", ".gv", ".svg", ".pdf", ".png")
 _DATA_GROUP = "Data and likelihood"
 
 
@@ -83,3 +86,33 @@ def model_graph(
     for child, parent in sorted(pymc_graph.edges(var_names=var_names)):
         graph.edge(parent, child)
     return graph
+
+
+def save_graph(graph: graphviz.Digraph, path: str | os.PathLike[str]) -> Path:
+    """Write ``graph`` to ``path`` in the format of its extension and return the path.
+
+    ``.dot`` and ``.gv`` write the DOT source; other formats need the ``dot`` program.
+    """
+    path = Path(path)
+    extension = path.suffix.lower()
+    if extension not in GRAPH_FORMATS:
+        raise ValueError(
+            f"unsupported graph extension {path.suffix!r}; "
+            f"use one of {', '.join(GRAPH_FORMATS)}"
+        )
+    if not path.parent.is_dir():
+        raise FileNotFoundError(f"directory {str(path.parent)!r} does not exist")
+    if extension in (".dot", ".gv"):
+        path.write_text(graph.source, encoding="utf-8")
+        return path
+    try:
+        # pipe, not render: it writes no intermediate source file.
+        rendered = graph.pipe(format=extension[1:])
+    except graphviz.ExecutableNotFound as error:
+        raise RuntimeError(
+            f"writing {extension} needs the Graphviz 'dot' program; install it with "
+            "'brew install graphviz', 'conda install -c conda-forge graphviz' or "
+            "'apt install graphviz' (a .dot file can be written without it)"
+        ) from error
+    path.write_bytes(rendered)
+    return path

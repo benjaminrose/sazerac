@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import warnings
+from pathlib import Path
 from typing import Any
 
 import graphviz
@@ -13,7 +15,7 @@ import xarray
 from sazerac.builder import build_model, parameter_groups, parameter_priors
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
-from sazerac.graph import model_graph
+from sazerac.graph import model_graph, save_graph
 from sazerac.sndata import SNData
 from sazerac.sntheory import SNTheory
 from sazerac.spec import model_to_spec
@@ -81,6 +83,10 @@ class Sazerac:
         """
         groups = parameter_groups(self.theory, self.cosmology)
         return model_graph(self.model, groups, **kwargs)
+
+    def save_graph(self, path: str | os.PathLike[str], **kwargs: Any) -> Path:
+        """Write ``graph(**kwargs)`` to ``path``, as in ``graph.save_graph``."""
+        return save_graph(self.graph(**kwargs), path)
 
     def summary(self) -> str:
         """Return the theory summary, each parameter's prior and the cosmology."""

@@ -2,6 +2,62 @@
 
 Sazerac is pre-alpha. The usage guide and CLI reference arrive with the loaders, spec files and CLI (design build step 8).
 
+## Checking the model graph
+
+You can draw a model before sampling it. This example uses three made-up supernovae:
+
+```python
+from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory, populations
+from sazerac.standardizations import Linear
+
+data = SNData.from_table(
+    {
+        "z": [0.1, 0.4, 0.8],
+        "m_B": [19.3, 22.6, 24.4],
+        "x1": [0.2, -0.5, 0.9],
+        "c": [0.01, -0.03, 0.05],
+        "m_B_err": [0.1, 0.1, 0.1],
+        "x1_err": [0.3, 0.3, 0.3],
+        "c_err": [0.03, 0.03, 0.03],
+    },
+    observables=["m_B", "x1", "c"],
+    errors={"m_B": "m_B_err", "x1": "x1_err", "c": "c_err"},
+)
+theory = SNTheory(
+    distributions={"x1": populations.Normal(), "c": populations.Normal()},
+    slopes={"x1": Linear(), "c": Linear()},
+)
+analysis = Sazerac(data, theory, FlatLambdaCDM())
+
+graph = analysis.graph()  # a graphviz.Digraph, shown inline in Jupyter
+analysis.save_graph("model.dot")
+print(analysis.summary())
+```
+
+The graph shows:
+
+- each sampled parameter with the type of its prior (`summary()` gives the prior values), and the arrows between variables;
+- a slope with a `TanAngle` prior as two nodes, the sampled angle and the slope computed from it;
+- the data and likelihood nodes inside PyMC's plates, labeled with their dimensions;
+- a box for each role: intrinsic SN, cosmology, and each observable's population and standardization.
+
+It does not show the latent true values, which are marginalized out of the likelihood, or the distance modulus μ(z), which is computed inside it. Fixed values are not parameters, so they do not appear either:
+
+- a `Fixed` cosmology and its parameter values are on the `cosmology:` line of `summary()`;
+- a fixed `BrokenLinear` break point is not in `summary()`. Look in `analysis.theory.to_spec()["slopes"]`.
+
+`save_graph(path)` picks the format from the file extension: `.dot` or `.gv` (DOT source), `.svg`, `.pdf` or `.png`. It also takes the options of `graph()`, `var_names` and `graph_attr`.
+
+Writing `.svg`, `.pdf` or `.png` (and showing the graph in Jupyter) needs the Graphviz `dot` program, which `uv` and `pip` do not install. Install it with one of:
+
+```bash
+brew install graphviz
+conda install -c conda-forge graphviz
+apt install graphviz
+```
+
+`.dot` and `.gv` files can be written without it.
+
 ## Performance
 
 Each SN's likelihood is marginalized over its latent true values. Linear standardizations and one `BrokenLinear` are integrated in closed form and are fast. `Quadratic` and other nonlinear standardizations are integrated numerically per SN, which costs more.
