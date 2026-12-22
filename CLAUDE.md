@@ -55,6 +55,8 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 To add a nonlinear standardization: subclass `Standardization`, declare `params`, implement `magnitude_shift(true_value, **params)` with PyTensor-compatible operators; it must be elementwise in `true_value` (evaluated on (n_sn, n_nodes) tensors, and the proposal takes its slope as `grad(sum(shift), u)`, which is per-SN only for an elementwise shift) and return `None` from `marginal_form`; the builder integrates it numerically. If the shift has kinks (points where it is continuous but not smooth), override `kinks(**params)` to return their true-value locations as a tuple (default `()`; `BrokenLinear` returns `(break_point,)`), since quadrature splits at them.
 
+`Sazerac`'s `data`, `theory`, `cosmology`, `name` and `model` are read-only (`__setattr__` raises `AttributeError` for them), so `summary()` and the saved spec always describe the built model; a changed input needs a new `Sazerac`.
+
 `Sazerac.sample()` runs `pm.sample` (default `nuts_sampler="nutpie"`), always stores the pointwise log-likelihood, writes `json.dumps(model_to_spec(...))` to `idata.attrs["sazerac_spec"]`, and warns (`diagnostics.ConvergenceWarning`) when `diagnostics.check_convergence` (max rank R-hat <= 1.01, min bulk ESS >= 400, no divergences) fails. A NaN R-hat or ESS fails the check unless that variable's draws are exactly constant; missing `sample_stats["diverging"]` raises `ValueError`. `summary()` adds parameter priors and cosmology to `SNTheory.summary()`.
 
 Current limitations that matter when editing:

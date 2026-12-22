@@ -355,6 +355,33 @@ def test_summary_lists_parameters_and_cosmology():
     assert "FlatLambdaCDM" in text
 
 
+@pytest.mark.parametrize("name", ["data", "theory", "cosmology", "name", "model"])
+def test_inputs_and_model_are_read_only(name):
+    analysis = Sazerac(make_single_population(5, seed=0), tripp(), FlatLambdaCDM())
+    before = getattr(analysis, name)
+    with pytest.raises(AttributeError, match=f"{name}.*build a new Sazerac"):
+        setattr(analysis, name, before)
+    with pytest.raises(AttributeError):
+        delattr(analysis, name)
+    assert getattr(analysis, name) is before
+
+
+def test_variant_from_edited_spec_keeps_the_rest():
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        dispersion=priors.HalfNormal(0.2),
+    )
+    first = Sazerac(make_single_population(5, seed=0), theory, FlatLambdaCDM())
+    before = first.theory.to_spec()
+    spec = first.theory.to_spec()
+    spec["slopes"]["x1"] = BrokenLinear(break_point=0.0).to_spec()
+    second = Sazerac(first.data, SNTheory.from_spec(spec), first.cosmology)
+    assert "x1_slope_low" in second.model.named_vars
+    assert first.theory.to_spec() == before
+    assert second.theory.to_spec() == {**before, "slopes": spec["slopes"]}
+
+
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
     return from_dict({"posterior": posterior, "sample_stats": {"diverging": diverging}})
 
