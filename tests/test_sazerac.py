@@ -17,6 +17,7 @@ from synthetic import TRUTH, make_single_population
 from sazerac import (
     Fixed,
     FlatLambdaCDM,
+    Flatw0waCDM,
     FlatwCDM,
     LambdaCDM,
     Sazerac,
@@ -562,19 +563,25 @@ def test_recovers_truth():
     assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
 
 
+# Flatw0waCDM uses other data: seed 2 puts the truth in the 1 to 2% tail even of an
+# independent grid posterior, and the sampler explores that tail slowly, so the case
+# failed there. Nine other data seeds show no bias; 0 is simply the first seed.
 @pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("cosmology", "extra"),
+    ("cosmology", "extra", "data_seed", "sampler"),
     [
-        (FlatwCDM(), {"w0": -1.0}),
-        (LambdaCDM(), {"Ok0": 0.0}),
+        (FlatwCDM(), {"w0": -1.0}, 2, {}),
+        (Flatw0waCDM(), {"w0": -1.0, "wa": 0.0}, 0, {"target_accept": 0.95}),
+        (LambdaCDM(), {"Ok0": 0.0}, 2, {}),
     ],
-    ids=["FlatwCDM", "LambdaCDM"],
+    ids=["FlatwCDM", "Flatw0waCDM", "LambdaCDM"],
 )
-def test_recovers_flat_lcdm_truth_with_extended_cosmologies(cosmology, extra):
-    s = Sazerac(make_single_population(500, seed=2), tripp(), cosmology)
-    idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3)
+def test_recovers_flat_lcdm_truth_with_extended_cosmologies(
+    cosmology, extra, data_seed, sampler
+):
+    s = Sazerac(make_single_population(500, seed=data_seed), tripp(), cosmology)
+    idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3, **sampler)
     truth = {**TRUTH, **extra}
     assert set(truth) == set(parameter_priors(s.theory, cosmology))
     # The cosmology posteriors are skewed, so use a central interval, not the sd.
