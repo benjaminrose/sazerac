@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - Usage guide and README examples fit all five cosmologies, and slow tests recover the true parameters with each new one.
 - `Sazerac.replace()` and `SNTheory.replace()` build a variant with only the named parts changed; the original is unchanged.
 - `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph. Do not pair the draws with the observed x1 or c. `pm.set_data({"observations": ...})` now changes x1 and c in the likelihood (before, it had no effect) but not m_B or the covariances; to change data, build a new `Sazerac`.
+- Design revision 5 and plan 4: several SN Ia populations, with outliers and photometric contaminants as two separate components.
 - Design revision 4 and plan 3: `replace()` for variants, and flat wCDM, flat w0waCDM and curved ΛCDM ahead of mixtures.
 - `Sazerac.graph()` (`sazerac.graph`): a `graphviz.Digraph` of the sampled model with parameters boxed by role (`builder.parameter_groups`). `graphviz>=0.21` is now a dependency; rendering also needs the Graphviz `dot` program.
 - `Sazerac.save_graph()` and `sazerac.graph.save_graph()`: write the model graph as `.dot`, `.gv`, `.svg`, `.pdf` or `.png` (`GRAPH_FORMATS`); CI installs Graphviz, and the usage guide has a "Checking the model graph" section.
