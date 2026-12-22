@@ -7,8 +7,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph.
-- Design revision 3: model graph output (`graph()`, `save_graph()`) planned for v1 as build step 3b.
+- `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph. Do not pair the draws with the observed x1 or c. `pm.set_data({"observations": ...})` now changes x1 and c in the likelihood (before, it had no effect) but not m_B or the covariances; to change data, build a new `Sazerac`.
+- `Sazerac.graph()` (`sazerac.graph`): a `graphviz.Digraph` of the sampled model with parameters boxed by role (`builder.parameter_groups`). `graphviz>=0.21` is now a dependency; rendering also needs the Graphviz `dot` program.
+- `Sazerac.save_graph()` and `sazerac.graph.save_graph()`: write the model graph as `.dot`, `.gv`, `.svg`, `.pdf` or `.png` (`GRAPH_FORMATS`); CI installs Graphviz, and the usage guide has a "Checking the model graph" section.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
 - README rewritten as user-facing documentation.
 - Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
@@ -24,6 +25,7 @@ All notable changes to this project are documented here. The format follows
 - `sazerac.quadrature` and Gauss-Hermite marginalization in `sazerac.builder`: standardizations without a closed form (`Quadratic`, user-defined) and extra broken-linear latents are integrated per SN on a tensor-product grid (`build_model(n_quadrature=...)`, default 32 nodes per latent). `Standardization.kinks()` lists non-smooth points, and quadrature splits there (Gauss-Legendre on a window sized from each piece's own conditional), so a second `BrokenLinear` matches the scipy reference to 1e-6, including strongly different slopes on either latent. Two broken-linear standardizations are comparatively slow (about 40x one); `build_model` warns with the new `diagnostics.PerformanceWarning`.
 - `benchmarks/single_population.py`: Roman-scale (15,000 SN) benchmark of compile time, logp+gradient time and nutpie sampling for linear, broken-linear (on linear and on broken-linear truth) and quadratic standardizations; results in `benchmarks/RESULTS.md`.
 - Model building rejects parameter names declared by two components (for example a population param `slope` next to `Linear()`).
+- `summary()` lists every population and standardization component with its class and fixed settings, for example a fixed `BrokenLinear` break point.
 
 ### Changed
 
