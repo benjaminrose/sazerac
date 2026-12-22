@@ -124,6 +124,34 @@ class SNTheory:
         """The declared populations."""
         return self._populations
 
+    def replace(
+        self,
+        *,
+        magnitude: str | None = None,
+        distributions: Mapping[str, Population] | None = None,
+        slopes: Mapping[str, Standardization] | None = None,
+        absolute_magnitude: Prior | None = None,
+        dispersion: Prior | None = None,
+        populations: Sequence[SNPopulation] | None = None,
+    ) -> SNTheory:
+        """Return a new theory with the given parts changed.
+
+        ``distributions`` and ``slopes`` merge by observable; ``populations`` is
+        replaced as a whole.
+        """
+        return type(self)(
+            magnitude=self._magnitude if magnitude is None else magnitude,
+            distributions={**self._distributions, **(distributions or {})},
+            slopes={**self._slopes, **(slopes or {})},
+            absolute_magnitude=(
+                self._absolute_magnitude
+                if absolute_magnitude is None
+                else absolute_magnitude
+            ),
+            dispersion=self._dispersion if dispersion is None else dispersion,
+            populations=self._populations if populations is None else populations,
+        )
+
     def _resolve(
         self,
     ) -> tuple[tuple[str, ...], dict[str, dict[str, tuple[Component, bool]]]]:

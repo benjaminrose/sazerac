@@ -9,11 +9,13 @@ import pytensor.tensor as pt
 import pytest
 from arviz_base import from_dict
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
+from astropy.cosmology import Planck18
 from astropy.table import Table
 from scipy import integrate, stats
 from synthetic import TRUTH, make_single_population
 
 from sazerac import (
+    Fixed,
     FlatLambdaCDM,
     Sazerac,
     SNData,
@@ -359,7 +361,9 @@ def test_summary_lists_parameters_and_cosmology():
 def test_inputs_and_model_are_read_only(name):
     analysis = Sazerac(make_single_population(5, seed=0), tripp(), FlatLambdaCDM())
     before = getattr(analysis, name)
-    with pytest.raises(AttributeError, match=f"{name}.*build a new Sazerac"):
+    with pytest.raises(
+        AttributeError, match=rf"{name}.*use replace\(\) to build a new one"
+    ):
         setattr(analysis, name, before)
     with pytest.raises(AttributeError):
         delattr(analysis, name)
@@ -380,6 +384,27 @@ def test_variant_from_edited_spec_keeps_the_rest():
     assert "x1_slope_low" in second.model.named_vars
     assert first.theory.to_spec() == before
     assert second.theory.to_spec() == {**before, "slopes": spec["slopes"]}
+
+
+def test_replace_cosmology_reuses_data_and_theory():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM(), name="flat")
+    b = a.replace(cosmology=Fixed(Planck18), name="planck")
+    assert b.data is a.data and b.theory is a.theory
+    assert (a.name, b.name) == ("flat", "planck")
+    assert "Om0" in a.model.named_vars and "Om0" not in b.model.named_vars
+
+
+def test_replace_theory_argument_rebuilds_the_model():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM(), name="flat")
+    b = a.replace(slopes={"x1": BrokenLinear(break_point=0.0)})
+    assert b.name == "flat" and b.cosmology is a.cosmology
+    assert "x1_slope_low" in b.model.named_vars and "c_slope" in b.model.named_vars
+
+
+def test_replace_rejects_theory_with_theory_arguments():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    with pytest.raises(TypeError, match="theory"):
+        a.replace(theory=tripp(), slopes={"x1": Linear()})
 
 
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
