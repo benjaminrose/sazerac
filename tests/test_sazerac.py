@@ -17,6 +17,7 @@ from synthetic import TRUTH, make_single_population
 from sazerac import (
     Fixed,
     FlatLambdaCDM,
+    FlatwCDM,
     LambdaCDM,
     Sazerac,
     SNData,
@@ -559,6 +560,28 @@ def test_recovers_truth():
     assert "obs" in idata.log_likelihood
     theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
     assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
+
+
+@pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("cosmology", "extra"),
+    [
+        (FlatwCDM(), {"w0": -1.0}),
+        (LambdaCDM(), {"Ok0": 0.0}),
+    ],
+    ids=["FlatwCDM", "LambdaCDM"],
+)
+def test_recovers_flat_lcdm_truth_with_extended_cosmologies(cosmology, extra):
+    s = Sazerac(make_single_population(500, seed=2), tripp(), cosmology)
+    idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3)
+    truth = {**TRUTH, **extra}
+    assert set(truth) == set(parameter_priors(s.theory, cosmology))
+    # The cosmology posteriors are skewed, so use a central interval, not the sd.
+    for k, v in truth.items():
+        low, high = np.quantile(idata.posterior[k].values, [0.0015, 0.9985])
+        assert low < v < high, f"{k}: {v} is outside ({low}, {high})"
+    assert check_convergence(idata).max_rhat < 1.05
 
 
 def test_synthetic_generator_shapes():

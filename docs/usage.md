@@ -8,7 +8,18 @@ The usual analysis keeps the data and the SN theory the same and fits several co
 
 ```python
 from astropy.cosmology import Planck18
-from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNData, SNTheory, populations, priors
+from sazerac import (
+    Fixed,
+    FlatLambdaCDM,
+    Flatw0waCDM,
+    FlatwCDM,
+    LambdaCDM,
+    Sazerac,
+    SNData,
+    SNTheory,
+    populations,
+    priors,
+)
 from sazerac.standardizations import Linear
 
 data = SNData.from_table(
@@ -30,21 +41,46 @@ theory = SNTheory(
 )
 ```
 
-Then list the cosmologies and build one analysis for each:
+Then list the cosmologies:
 
 ```python
 cosmologies = {
     "flat_lcdm": FlatLambdaCDM(),
-    "flat_lcdm_om_prior": FlatLambdaCDM(priors={"Om0": priors.Normal(0.31, 0.01)}),
+    "flat_wcdm": FlatwCDM(),
+    "flat_w0wacdm": Flatw0waCDM(),
+    "lcdm": LambdaCDM(),
     "planck18": Fixed(Planck18),
 }
+```
+
+These are the available cosmologies and the default priors of the parameters they sample:
+
+| Class | Model | Default priors |
+|---|---|---|
+| `FlatLambdaCDM` | Flat ΛCDM | `Om0` uniform from 0 to 1 |
+| `FlatwCDM` | Flat, constant w | `Om0` as above; `w0` uniform from -2 to 0 |
+| `Flatw0waCDM` | Flat, w(a) = w0 + wa (1 - a) | `Om0` as above; `w0` uniform from -10 to 5; `wa` uniform from -20 to 10 |
+| `LambdaCDM` | ΛCDM with curvature, ΩΛ = 1 - Ωm - Ωk | `Om0` as above; `Ok0` uniform from -1.2 to 2 |
+| `Fixed` | Any AstroPy cosmology, held fixed | None |
+
+The ranges for `w0`, `wa` and `Ok0` follow the [DES-SN5YR analysis](https://arxiv.org/abs/2401.02929) (Table 3). They are wide on purpose: supernovae alone constrain `w0` and `wa` only weakly, so a narrow prior could decide the answer. To change a prior or add an outside constraint, use `priors=`. The other parameters keep their defaults:
+
+```python
+cosmologies["flat_wcdm_om_prior"] = FlatwCDM(
+    priors={"Om0": priors.Normal(0.31, 0.01)}
+)
+```
+
+Build one analysis for each cosmology:
+
+```python
 analyses = {
     name: Sazerac(data, theory, cosmology, name=name)
     for name, cosmology in cosmologies.items()
 }
 ```
 
-The first samples Ωm with its default uniform prior, the second adds an outside constraint on Ωm, and the third holds the cosmology fixed. Sample them all, then compare how well they predict the data:
+Sample them all, then compare how well they predict the data:
 
 ```python
 import arviz as az
@@ -57,7 +93,15 @@ The comparison is fair because every analysis has the same data and SN theory. I
 
 Three supernovae are too few for a real fit, so this example gives warnings: Sazerac reports poor convergence and ArviZ reports unreliable LOO values. Do not ignore either one with real data.
 
-`FlatLambdaCDM` and `Fixed` are the cosmologies available now. ΛCDM with curvature, wCDM and w0waCDM are planned, and each will be one more entry in `cosmologies`.
+`Flatw0waCDM` is the hardest to sample, because its posterior has a long tail. If it gives a convergence warning, use more draws and smaller steps, for example `sample(draws=3000, target_accept=0.95)`, and check the warning again.
+
+### Curved models
+
+Some combinations of `Om0` and `Ok0` are impossible for your data: the universe has no Big Bang within the redshift range of the supernovae, or a supernova lies at or beyond the antipode (the far side) of a closed universe. Sazerac gives them zero likelihood, so they are never part of the result.
+
+Distances are less accurate very close to the no-Big-Bang boundary. For the highest-redshift supernova the error is about 0.001 mag when `Ok0` is 0.01 from the boundary, and up to 0.15 mag at the boundary itself. If your posterior reaches the boundary, sampling may also report divergences, which triggers the convergence warning.
+
+AstroPy 8.0.x returns NaN or wrong distances for its own `LambdaCDM` when ΩΛ is negative. This affects `Fixed(...)` around such a cosmology and the AstroPy object from `LambdaCDM().astropy(...)`, but not a sampled `LambdaCDM`.
 
 ## Checking the model graph
 
