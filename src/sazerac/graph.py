@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
 import graphviz
@@ -22,18 +22,18 @@ _DATA_GROUP = "Data and likelihood"
 
 
 def graph_layout(model: pm.Model, groups: Mapping[str, str]) -> dict[str, list[str]]:
-    """Map each group label to its scalar node names, in model order.
+    """Map each group label to its node names, in model order.
 
-    A ``<name>_angle`` node joins the group of ``<name>``; uncovered scalar nodes go to
-    ``"Other"``, and array nodes are left to PyMC's plates.
+    A ``<name>_angle`` node joins the group of ``<name>``; scalar nodes without a group
+    go to ``"Other"``, and array nodes without one are left to PyMC's plates.
     """
     layout: dict[str, list[str]] = {}
     for name, var in model.named_vars.items():
-        if var.ndim:
-            continue
         label = groups.get(name)
         if label is None and name.endswith("_angle"):
             label = groups.get(name.removesuffix("_angle"))
+        if label is None and var.ndim:
+            continue
         layout.setdefault(label or "Other", []).append(name)
     return layout
 
@@ -45,9 +45,10 @@ def model_graph(
     var_names: Iterable[str] | None = None,
     graph_attr: Mapping[str, str] | None = None,
 ) -> graphviz.Digraph:
-    """Draw PyMC's nodes, edges and plates, with scalar nodes boxed by group.
+    """Draw PyMC's nodes, edges and plates, with nodes boxed by group.
 
-    PyMC's dimensioned plates sit together in a "Data and likelihood" box.
+    An array node keeps its plate inside its group's box; the plates of array nodes
+    without a group sit together in a "Data and likelihood" box.
     """
     pymc_graph = ModelGraph(model)
     var_names = None if var_names is None else list(var_names)
@@ -63,25 +64,36 @@ def model_graph(
         # ":" means a port in DOT, so PyMC replaces it in node names.
         sub.node(name.replace(":", "&"), **formatters[node.node_type](node.var))
 
-    for label, names in graph_layout(model, groups).items():
-        shown = [name for name in names if name in nodes]
-        if not shown:
-            continue
+    def add_box(label: str, names: Collection[str]) -> None:
+        """Draw a labeled box with the given nodes, array nodes inside plates."""
+        if not names:
+            return
         with graph.subgraph(name=f"cluster_{label}") as box:
             box.attr(label=label)
-            for name in shown:
-                add_node(box, name)
-
-    dimensioned = [plate for plate in plates if plate.dim_info]
-    if dimensioned:
-        with graph.subgraph(name=f"cluster_{_DATA_GROUP}") as box:
-            box.attr(label=_DATA_GROUP)
-            for plate in dimensioned:
-                label = create_plate_label_with_dim_length(plate.dim_info)
-                with box.subgraph(name=f"cluster{label}") as sub:
-                    for name in sorted(str(node.var.name) for node in plate.variables):
+            for plate in plates:
+                members = {str(node.var.name) for node in plate.variables}
+                inside = [name for name in names if name in members]
+                if not inside:
+                    continue
+                if not plate.dim_info:
+                    for name in inside:
+                        add_node(box, name)
+                    continue
+                plate_label = create_plate_label_with_dim_length(plate.dim_info)
+                with box.subgraph(name=f"cluster{plate_label}") as sub:
+                    for name in sorted(inside):
                         add_node(sub, name)
-                    sub.attr(label=label, labeljust="r", labelloc="b", style="rounded")
+                    sub.attr(
+                        label=plate_label, labeljust="r", labelloc="b", style="rounded"
+                    )
+
+    remaining = dict.fromkeys(nodes)
+    for label, names in graph_layout(model, groups).items():
+        shown = [name for name in names if name in nodes]
+        add_box(label, shown)
+        for name in shown:
+            del remaining[name]
+    add_box(_DATA_GROUP, remaining)
 
     for child, parent in sorted(pymc_graph.edges(var_names=var_names)):
         graph.edge(parent, child)

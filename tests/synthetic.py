@@ -21,6 +21,16 @@ TRUTH: dict[str, float] = {
     "Om0": 0.3,
 }
 
+# Two populations that differ in x1; their fractions are 0.4 and 0.6.
+TWO_TRUTH: dict[str, float] = {
+    **{k: v for k, v in TRUTH.items() if k not in ("x1_mu", "x1_sigma")},
+    "x1_mu_fast": -1.2,
+    "x1_sigma_fast": 0.6,
+    "x1_mu_slow": 0.5,
+    "x1_sigma_slow": 0.6,
+    "fraction_fast": 0.4,
+}
+
 ERRORS = {"m_B": 0.05, "x1": 0.2, "c": 0.03}
 COV_X1_C = 0.001
 
@@ -52,13 +62,37 @@ def make_single_population(
     else:
         params = {p: truth[f"x1_{p}"] for p in x1_shift.resolved_priors()}
         shift_x1 = np.asarray(x1_shift.magnitude_shift(x1, **params))
-    m_b = (
-        mu
-        + truth["M_B"]
-        + shift_x1
-        + truth["c_slope"] * c
-        + rng.normal(0.0, truth["sigma_int"], n_sn)
+    return _observe(rng, z, mu + truth["M_B"] + shift_x1, x1, c, truth)
+
+
+def make_two_populations(
+    n_sn: int, seed: int, truth: Mapping[str, float] = TWO_TRUTH
+) -> SNData:
+    """Draw a dataset of "fast" and "slow" SNe with linear x1 and c shifts."""
+    rng = np.random.default_rng(seed)
+    z = rng.uniform(0.01, 1.2, n_sn)
+    fast = rng.random(n_sn) < truth["fraction_fast"]
+    x1 = np.where(
+        fast,
+        rng.normal(truth["x1_mu_fast"], truth["x1_sigma_fast"], n_sn),
+        rng.normal(truth["x1_mu_slow"], truth["x1_sigma_slow"], n_sn),
     )
+    c = rng.normal(truth["c_mu"], truth["c_sigma"], n_sn)
+    mu = FlatLambdaCDM(H0=70.0, Om0=truth["Om0"]).distmod(z).value
+    return _observe(rng, z, mu + truth["M_B"] + truth["x1_slope"] * x1, x1, c, truth)
+
+
+def _observe(
+    rng: np.random.Generator,
+    z: np.ndarray,
+    magnitude: np.ndarray,
+    x1: np.ndarray,
+    c: np.ndarray,
+    truth: Mapping[str, float],
+) -> SNData:
+    """Add the c shift, intrinsic dispersion and measurement noise to true values."""
+    n_sn = len(z)
+    m_b = magnitude + truth["c_slope"] * c + rng.normal(0.0, truth["sigma_int"], n_sn)
     cov = measurement_covariance()
     noise = rng.multivariate_normal(np.zeros(3), cov, n_sn)
     observed = np.column_stack([m_b, x1, c]) + noise

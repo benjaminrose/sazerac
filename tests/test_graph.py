@@ -6,10 +6,18 @@ import shutil
 import pymc as pm
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
-from synthetic import make_single_population
+from synthetic import make_single_population, make_two_populations
 from test_sazerac import broken_theory, tripp
 
-from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNTheory, components, priors
+from sazerac import (
+    Fixed,
+    FlatLambdaCDM,
+    Sazerac,
+    SNPopulation,
+    SNTheory,
+    components,
+    priors,
+)
 from sazerac.builder import parameter_groups
 from sazerac.graph import graph_layout, model_graph
 from sazerac.populations import GaussianForm, Normal, Population
@@ -98,6 +106,63 @@ def test_layout_collects_ungrouped_scalars_and_skips_arrays():
         pm.Normal("v", shape=3)
     assert graph_layout(model, {}) == {"Other": ["a", "b_angle"]}
     assert graph_layout(model, {"b": "B"}) == {"Other": ["a"], "B": ["b_angle"]}
+
+
+def test_layout_boxes_vectors_that_have_a_group():
+    with pm.Model() as model:
+        pm.Normal("a")
+        pm.Normal("v", shape=3)
+        pm.Normal("w", shape=3)
+    assert graph_layout(model, {"v": "V"}) == {"Other": ["a"], "V": ["v"]}
+
+
+def test_graph_boxes_of_two_populations():
+    theory = SNTheory(
+        distributions={"c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        populations=[
+            SNPopulation(
+                "fast",
+                distributions={"x1": Normal()},
+                slopes={"x1": Linear()},
+                magnitude_offset=priors.Normal(0.0, 0.1),
+            ),
+            SNPopulation("slow", distributions={"x1": Normal()}),
+        ],
+        order_by="x1",
+    )
+    s = Sazerac(make_two_populations(20, 1), theory, FlatLambdaCDM())
+    populations = ("cluster_Populations", "clusterpopulation (2)")
+    fast, slow = ("cluster_Population: fast",), ("cluster_Population: slow",)
+    c_slope = ("cluster_c standardization: Linear",)
+    x1_slope = ("cluster_x1 standardization: Linear",)
+    expected = {
+        "M_B": ("cluster_Intrinsic SN",),
+        "sigma_int": ("cluster_Intrinsic SN",),
+        "Om0": ("cluster_Cosmology: FlatLambdaCDM",),
+        "fraction": populations,
+        "x1_mu_ordered": populations,
+        "M_B_offset_fast": fast,
+        "x1_mu_fast": fast,
+        "x1_sigma_fast": fast,
+        "x1_slope_fast": fast,
+        "x1_slope_fast_angle": fast,
+        "x1_mu_slow": slow,
+        "x1_sigma_slow": slow,
+        "x1_slope": x1_slope,
+        "x1_slope_angle": x1_slope,
+        "c_mu": ("cluster_c population: Normal",),
+        "c_sigma": ("cluster_c population: Normal",),
+        "c_slope": c_slope,
+        "c_slope_angle": c_slope,
+        "observations": (DATA_BOX, "clustersn (20) x observable (3)"),
+        "obs": (DATA_BOX, "clustersn (20)"),
+    }
+    assert sorted(node_boxes(s.graph().source)) == sorted(expected.items())
+    assert_matches_pymc(s)
+    edges = edge_statements(s.graph().source)
+    assert ("x1_mu_ordered", "x1_mu_fast") in edges
+    assert ("x1_mu_fast", "obs") in edges and ("fraction", "obs") in edges
 
 
 def test_fixed_break_has_no_break_node():

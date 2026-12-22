@@ -13,7 +13,12 @@ import graphviz
 import pymc as pm
 import xarray
 
-from sazerac.builder import build_model, parameter_groups, parameter_priors
+from sazerac.builder import (
+    build_model,
+    ordered_means,
+    parameter_groups,
+    parameter_priors,
+)
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.graph import model_graph, save_graph
@@ -197,6 +202,10 @@ class Sazerac:
             "parameters:",
             *(f"  {n.ljust(width)}  {p}" for n, p in priors.items()),
         ]
+        order = ordered_means(self.theory)
+        if order is not None:
+            vector, means = order
+            lines.append(f"  ordered: {' < '.join(means)} (sampled as {vector})")
         return "\n".join(lines)
 
     def __repr__(self) -> str:

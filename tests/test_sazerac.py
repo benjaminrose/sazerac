@@ -23,7 +23,6 @@ from sazerac import (
     LambdaCDM,
     Sazerac,
     SNData,
-    SNPopulation,
     SNTheory,
     components,
     priors,
@@ -304,16 +303,6 @@ def test_magnitude_only_theory():
     s = Sazerac(data, SNTheory(), FlatLambdaCDM())
     assert tuple(s.model.coords["observable"]) == ("m_B",)
     assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
-
-
-def test_multiple_populations_raise():
-    data = make_single_population(10, seed=0)
-    with pytest.raises(NotImplementedError, match="Multiple populations"):
-        Sazerac(
-            data,
-            SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
-            FlatLambdaCDM(),
-        )
 
 
 def test_colliding_parameter_names_raise():

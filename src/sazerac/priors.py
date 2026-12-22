@@ -229,9 +229,10 @@ def ordered_normal(name: str, priors: Sequence[Normal], dims: str) -> TensorVari
         logp=_ordered_logp,
         random=_ordered_random,
         signature="(k),(k)->(k)",
+        # Not ``initval``, which pm.do and pm.observe reject.
+        support_point=lambda rv, size, mu, sigma: pt.as_tensor(start),
         class_name="OrderedNormal",
         transform=ordered,
-        initval=start,
         dims=dims,
     )
 
