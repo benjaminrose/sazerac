@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph. Do not pair the draws with the observed x1 or c. `pm.set_data({"observations": ...})` now changes x1 and c in the likelihood (before, it had no effect) but not m_B or the covariances; to change data, build a new `Sazerac`.
+- Design revision 4 and plan 3: `replace()` for variants, and flat wCDM, flat w0waCDM and curved ΛCDM ahead of mixtures.
 - `Sazerac.graph()` (`sazerac.graph`): a `graphviz.Digraph` of the sampled model with parameters boxed by role (`builder.parameter_groups`). `graphviz>=0.21` is now a dependency; rendering also needs the Graphviz `dot` program.
 - `Sazerac.save_graph()` and `sazerac.graph.save_graph()`: write the model graph as `.dot`, `.gv`, `.svg`, `.pdf` or `.png` (`GRAPH_FORMATS`); CI installs Graphviz, and the usage guide has a "Checking the model graph" section.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
@@ -31,7 +32,6 @@ All notable changes to this project are documented here. The format follows
 
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
 - `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
-- Design revision 4 and plan 3: `replace()` for variants, and flat wCDM, flat w0waCDM and curved ΛCDM ahead of mixtures.
 
 ### Fixed
 
