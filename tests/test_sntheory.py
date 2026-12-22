@@ -2,7 +2,7 @@
 
 import pytest
 
-from sazerac import SNPopulation, SNTheory, populations, priors
+from sazerac import SNPopulation, SNTheory, components, populations, priors
 from sazerac.populations import GaussianForm, Normal, Population
 from sazerac.priors import Dirichlet, HalfCauchy, TruncatedNormal
 from sazerac.priors import Normal as NormalPrior
@@ -277,19 +277,25 @@ def test_every_pair_of_populations_is_checked_for_the_same_form():
         SNTheory(**shared, populations=three).check_identified()
 
 
-class UnlocatedNormal(Population):
-    """A normal population that does not say which parameter is its mean."""
+@pytest.fixture
+def unlocated_normal():
+    """A normal population class that does not say which parameter is its mean."""
+    snapshot = components._snapshot_registry()
 
-    params = dict(Normal.params)
+    class UnlocatedNormal(Population):
+        params = dict(Normal.params)
 
-    def form(self, **params):
-        return GaussianForm(params["mu"], params["sigma"])
+        def form(self, **params):
+            return GaussianForm(params["mu"], params["sigma"])
 
-    def draw(self, rng, size, **params):
-        return rng.normal(params["mu"], params["sigma"], size)
+        def draw(self, rng, size, **params):
+            return rng.normal(params["mu"], params["sigma"], size)
+
+    yield UnlocatedNormal
+    components._restore_registry(snapshot)
 
 
-def test_order_by_needs_own_normal_prior_in_every_population():
+def test_order_by_needs_own_normal_prior_in_every_population(unlocated_normal):
     own = SNPopulation("fast", distributions={"x1": Normal()})
 
     def build(slow: SNPopulation, order_by: str = "x1") -> SNTheory:
@@ -304,7 +310,7 @@ def test_order_by_needs_own_normal_prior_in_every_population():
         build(SNPopulation("slow"))
     assert "identified_by_priors=True" in str(error.value)
     with pytest.raises(ValueError, match="UnlocatedNormal.*location"):
-        build(SNPopulation("slow", distributions={"x1": UnlocatedNormal()}))
+        build(SNPopulation("slow", distributions={"x1": unlocated_normal()}))
     cut = Normal(priors={"mu": TruncatedNormal(0.5, 1.0, 0.0, 2.0)})
     with pytest.raises(ValueError, match="'slow'.*Normal prior.*TruncatedNormal"):
         build(SNPopulation("slow", distributions={"x1": cut}))
