@@ -355,6 +355,17 @@ def test_summary_lists_parameters_and_cosmology():
     assert "FlatLambdaCDM" in text
 
 
+@pytest.mark.parametrize("name", ["data", "theory", "cosmology", "name", "model"])
+def test_inputs_and_model_are_read_only(name):
+    analysis = Sazerac(make_single_population(5, seed=0), tripp(), FlatLambdaCDM())
+    before = getattr(analysis, name)
+    with pytest.raises(AttributeError, match=f"{name}.*build a new Sazerac"):
+        setattr(analysis, name, before)
+    with pytest.raises(AttributeError):
+        delattr(analysis, name)
+    assert getattr(analysis, name) is before
+
+
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
     return from_dict({"posterior": posterior, "sample_stats": {"diverging": diverging}})
 

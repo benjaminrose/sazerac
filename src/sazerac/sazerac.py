@@ -19,8 +19,14 @@ from sazerac.spec import model_to_spec
 __all__ = ["Sazerac"]
 
 
+_READ_ONLY = ("data", "theory", "cosmology", "name", "model")
+
+
 class Sazerac:
-    """A validated analysis of SN data under a theory and cosmology, with its model."""
+    """A validated analysis of SN data under a theory and cosmology, with its model.
+
+    The inputs and the model are read-only, so they always describe the same analysis.
+    """
 
     def __init__(
         self,
@@ -29,11 +35,44 @@ class Sazerac:
         cosmology: Cosmology,
         name: str = "sazerac",
     ) -> None:
-        self.data = data
-        self.theory = theory
-        self.cosmology = cosmology
-        self.name = name
-        self.model: pm.Model = build_model(data, theory, cosmology, name)
+        self._data = data
+        self._theory = theory
+        self._cosmology = cosmology
+        self._name = name
+        self._model = build_model(data, theory, cosmology, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in _READ_ONLY:
+            raise AttributeError(
+                f"{name!r} is read-only, because the model is built from the inputs "
+                "once; build a new Sazerac to change it"
+            )
+        super().__setattr__(name, value)
+
+    @property
+    def data(self) -> SNData:
+        """The observed supernovae."""
+        return self._data
+
+    @property
+    def theory(self) -> SNTheory:
+        """The declared SN theory."""
+        return self._theory
+
+    @property
+    def cosmology(self) -> Cosmology:
+        """The cosmology component."""
+        return self._cosmology
+
+    @property
+    def name(self) -> str:
+        """The analysis label."""
+        return self._name
+
+    @property
+    def model(self) -> pm.Model:
+        """The PyMC model built from the inputs."""
+        return self._model
 
     def sample(
         self,

@@ -179,7 +179,7 @@ Marginalizing within one fit is preferred whenever possible.
 
 ### 5.5 Sazerac (combiner)
 
-`Sazerac(data, theory, cosmology)` validates the three declarations together (every property the theory uses exists as an observable or covariate; every survey has the information the theory needs), then builds the model.
+`Sazerac(data, theory, cosmology)` validates the three declarations together (every property the theory uses exists as an observable or covariate; every survey has the information the theory needs), then builds the model. The three inputs and the model are read-only: changing an input means building a new `Sazerac`, so the model, `summary()` and the saved description cannot disagree.
 
 - `build()` produces the PyMC model; `.model` exposes it.
 - `sample(...)` runs NUTS and returns `InferenceData` with posterior, sample stats, per-SN pointwise log-likelihood, optional prior and posterior predictive draws, and the serialized model description.
