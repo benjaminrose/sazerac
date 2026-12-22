@@ -49,7 +49,7 @@ class Sazerac:
         if name in _READ_ONLY:
             raise AttributeError(
                 f"{name!r} is read-only, because the model is built from the inputs "
-                "once; build a new Sazerac to change it"
+                "once; build a new Sazerac to change it (see the usage guide)"
             )
         super().__setattr__(name, value)
 

@@ -58,6 +58,34 @@ apt install graphviz
 
 `.dot` and `.gv` files can be written without it.
 
+## Building a variant of an analysis
+
+A `Sazerac` object cannot be changed after it is built, so its model, `summary()` and saved description always agree. To try something different, build a second object from the first. This example continues from the one above and gives x1 a broken-linear standardization:
+
+```python
+from sazerac.standardizations import BrokenLinear
+
+spec = analysis.theory.to_spec()  # a new dict; editing it does not affect analysis
+spec["slopes"]["x1"] = BrokenLinear(break_point=0.0).to_spec()
+broken_theory = SNTheory.from_spec(spec)
+
+broken = Sazerac(analysis.data, broken_theory, analysis.cosmology, name="broken")
+print(broken.summary())
+```
+
+Everything you do not edit carries over, including priors you customized. Both analyses remain available, so you can sample each and compare them.
+
+To change only the data or the cosmology, reuse the theory as it is:
+
+```python
+from astropy.cosmology import Planck18
+from sazerac import Fixed
+
+fixed = Sazerac(analysis.data, analysis.theory, Fixed(Planck18), name="fixed")
+```
+
+This also works for component classes you write yourself, as long as they are defined at the top level of a module or notebook, not inside a function.
+
 ## Predictive draws
 
 Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
