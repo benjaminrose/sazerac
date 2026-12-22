@@ -146,7 +146,7 @@ def test_w0wa_matches_astropy(z, w0, wa):
     )
 
 
-# One SN, so no neighbor shortens a step: these z expose a _MAX_STEP above 0.25.
+# One SN, so no neighbor shortens a step; z = 0.3 exposes a _MAX_STEP above 0.25.
 @pytest.mark.parametrize("z", [0.25, 0.3, 2.5])
 def test_w0wa_single_sn_at_extreme_dark_energy(z):
     values = {"Om0": 0.01, "w0": -10.0, "wa": -20.0}
