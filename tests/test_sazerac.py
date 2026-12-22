@@ -477,8 +477,35 @@ def test_replace_theory_argument_rebuilds_the_model():
 
 def test_replace_rejects_theory_with_theory_arguments():
     a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
-    with pytest.raises(TypeError, match="theory"):
-        a.replace(theory=tripp(), slopes={"x1": Linear()})
+    message = r"^give either theory or \['slopes'\] to replace\(\), not both$"
+    with pytest.raises(TypeError, match=message):
+        a.replace(theory=tripp(), slopes={"x1": Linear()}, magnitude=None)
+
+
+def test_replace_treats_none_theory_arguments_as_unchanged():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    theory = tripp()
+    assert a.replace(theory=theory, slopes=None).theory is theory
+
+
+def test_replace_rejects_theory_with_empty_populations():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    message = r"^give either theory or \['populations'\] to replace\(\), not both$"
+    with pytest.raises(TypeError, match=message):
+        a.replace(theory=tripp(), populations=())
+
+
+@pytest.mark.parametrize("with_theory", [False, True])
+def test_replace_names_a_misspelled_keyword(with_theory):
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    kwargs = {"theory": tripp()} if with_theory else {}
+    # Python 3.13 and newer append a suggestion.
+    message = (
+        r"^Sazerac\.replace\(\) got an unexpected keyword argument 'cosmolgy'"
+        r"(\. Did you mean 'cosmology'\?)?$"
+    )
+    with pytest.raises(TypeError, match=message):
+        a.replace(cosmolgy=FlatLambdaCDM(), **kwargs)
 
 
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
@@ -565,8 +592,8 @@ def test_recovers_truth():
 
 # Flatw0waCDM: data seed 2 puts the truth near the 1% tail of an independent grid
 # posterior (inside its 99.7% interval), where default sampling diverged and missed it.
-# Seed 0 is the first seed; nine other seeds show no bias. target_accept=0.95 is for
-# the long w0-wa tail.
+# Seed 0 is the first seed; the nine seeds other than 2 show no bias.
+# target_accept=0.95 is for the long w0-wa tail.
 @pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
 @pytest.mark.slow
 @pytest.mark.parametrize(
