@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 from pytensor.tensor import TensorVariable
@@ -21,9 +22,13 @@ class GaussianForm:
 
 
 class Population(Component, abstract=True):
-    """A parent distribution of a latent true value."""
+    """A parent distribution of a latent true value.
+
+    ``location`` names the parameter that is its mean, which ``order_by`` needs.
+    """
 
     kind = "population"
+    location: ClassVar[str | None] = None
 
     @abstractmethod
     def form(self, **params: TensorVariable) -> GaussianForm:
@@ -38,6 +43,7 @@ class Normal(Population):
     """A normal population with mean ``mu`` and standard deviation ``sigma``."""
 
     params = {"mu": priors.Normal(0.0, 1.0), "sigma": priors.HalfNormal(1.0)}
+    location = "mu"
 
     def form(self, **params: TensorVariable) -> GaussianForm:
         return GaussianForm(mean=params["mu"], sigma=params["sigma"])

@@ -3,8 +3,8 @@
 import pytest
 
 from sazerac import SNPopulation, SNTheory, populations, priors
-from sazerac.populations import Normal
-from sazerac.priors import HalfCauchy
+from sazerac.populations import GaussianForm, Normal, Population
+from sazerac.priors import Dirichlet, HalfCauchy, TruncatedNormal
 from sazerac.priors import Normal as NormalPrior
 from sazerac.standardizations import BrokenLinear, Linear
 
@@ -176,6 +176,9 @@ def test_read_only_attributes():
         "absolute_magnitude",
         "dispersion",
         "populations",
+        "fractions",
+        "order_by",
+        "identified_by_priors",
     ):
         with pytest.raises(AttributeError):
             setattr(t, attr, None)
@@ -240,3 +243,141 @@ def test_replace_populations_as_a_whole():
 def test_replace_rejects_unknown_argument():
     with pytest.raises(TypeError, match="slope"):
         SNTheory(distributions={}, slopes={}).replace(slope={})
+
+
+def fast_slow(**options) -> SNTheory:
+    """Two populations with their own x1 distribution and shared everything else."""
+    return SNTheory(
+        distributions={"c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        populations=[
+            SNPopulation("fast", distributions={"x1": Normal()}),
+            SNPopulation("slow", distributions={"x1": Normal()}),
+        ],
+        **options,
+    )
+
+
+def test_same_form_populations_need_order_by():
+    with pytest.raises(ValueError, match="'fast' and 'slow'") as error:
+        fast_slow().check_identified()
+    for text in ("order_by", "identified_by_priors", "#keeping-populations-apart"):
+        assert text in str(error.value)
+    fast_slow(order_by="x1").check_identified()
+    fast_slow(identified_by_priors=True).check_identified()
+    tripp().check_identified()
+
+
+def test_every_pair_of_populations_is_checked_for_the_same_form():
+    broken = SNPopulation("b", slopes={"x1": BrokenLinear()})
+    shared = {"distributions": {"x1": Normal()}, "slopes": {"x1": Linear()}}
+    SNTheory(**shared, populations=[SNPopulation("a"), broken]).check_identified()
+    three = [SNPopulation("a"), broken, SNPopulation("d")]
+    with pytest.raises(ValueError, match="'a' and 'd'"):
+        SNTheory(**shared, populations=three).check_identified()
+
+
+class UnlocatedNormal(Population):
+    """A normal population that does not say which parameter is its mean."""
+
+    params = dict(Normal.params)
+
+    def form(self, **params):
+        return GaussianForm(params["mu"], params["sigma"])
+
+    def draw(self, rng, size, **params):
+        return rng.normal(params["mu"], params["sigma"], size)
+
+
+def test_order_by_needs_own_normal_prior_in_every_population():
+    own = SNPopulation("fast", distributions={"x1": Normal()})
+
+    def build(slow: SNPopulation, order_by: str = "x1") -> SNTheory:
+        return SNTheory(
+            distributions={"x1": Normal(), "c": Normal()},
+            populations=[own, slow],
+            order_by=order_by,
+        )
+
+    # Populations that share the distribution, for example differing only in slope.
+    with pytest.raises(ValueError, match="'slow'.*shared.*its own") as error:
+        build(SNPopulation("slow"))
+    assert "identified_by_priors=True" in str(error.value)
+    with pytest.raises(ValueError, match="UnlocatedNormal.*location"):
+        build(SNPopulation("slow", distributions={"x1": UnlocatedNormal()}))
+    cut = Normal(priors={"mu": TruncatedNormal(0.5, 1.0, 0.0, 2.0)})
+    with pytest.raises(ValueError, match="'slow'.*Normal prior.*TruncatedNormal"):
+        build(SNPopulation("slow", distributions={"x1": cut}))
+    with pytest.raises(ValueError, match="'host_mass'.*x1.*c"):
+        build(
+            SNPopulation("slow", distributions={"x1": Normal()}), order_by="host_mass"
+        )
+
+
+def test_order_by_and_identified_by_priors_conflict():
+    with pytest.raises(ValueError, match="order_by.*identified_by_priors"):
+        fast_slow(order_by="x1", identified_by_priors=True)
+    with pytest.raises(ValueError, match="order_by.*identified_by_priors"):
+        fast_slow(order_by="x1").replace(identified_by_priors=True)
+
+
+def test_order_by_is_ignored_for_one_population():
+    theory = fast_slow(order_by="x1").replace(distributions={"x1": Normal()})
+    one = theory.replace(populations=())
+    one.check_identified()
+    assert one.order_by == "x1"
+    assert "ignored with one population" in one.summary()
+
+
+def test_one_population_must_be_the_magnitude_reference():
+    offset = NormalPrior(0.0, 0.1)
+    fast = SNPopulation("fast", magnitude_offset=offset)
+    SNTheory(populations=[fast, SNPopulation("slow")])
+    with pytest.raises(ValueError, match="magnitude_offset.*reference"):
+        SNTheory(populations=[fast, SNPopulation("slow", magnitude_offset=offset)])
+    with pytest.raises(ValueError, match="magnitude_offset.*reference"):
+        SNTheory(populations=[fast])
+
+
+@pytest.mark.parametrize("name", ["", "very fast", "2fast", "outlier", "contaminant"])
+def test_population_names_are_checked(name):
+    with pytest.raises(ValueError, match="name"):
+        SNTheory(populations=[SNPopulation(name)])
+
+
+def test_new_options_are_type_checked():
+    with pytest.raises(TypeError, match="fractions"):
+        SNTheory(fractions=NormalPrior(0.0, 1.0))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="order_by"):
+        SNTheory(order_by=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="identified_by_priors"):
+        SNTheory(identified_by_priors="yes")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="magnitude_offset"):
+        SNPopulation("a", magnitude_offset=0.1)  # type: ignore[arg-type]
+
+
+def test_summary_shows_the_mixture_options():
+    offset = SNPopulation(
+        "fast", distributions={"x1": Normal()}, magnitude_offset=NormalPrior(0.0, 0.1)
+    )
+    slow = SNPopulation("slow", distributions={"x1": Normal()})
+    text = fast_slow(order_by="x1", fractions=Dirichlet(2.0)).replace(
+        populations=[offset, slow]
+    )
+    lines = text.summary().splitlines()
+    assert "magnitude offset [fast] prior: Normal(mu=0.0, sigma=0.1)" in lines
+    assert "fractions prior: Dirichlet(concentration=2.0)" in lines
+    assert "populations: ordered by mean x1, fast < slow" in lines
+    lines = fast_slow(identified_by_priors=True).summary().splitlines()
+    assert "populations: identified by priors" in lines
+
+
+def test_replace_mixture_options():
+    theory = fast_slow(order_by="x1")
+    changed = theory.replace(fractions=Dirichlet(3.0))
+    assert changed.fractions == Dirichlet(3.0) and changed.order_by == "x1"
+    assert theory.fractions == Dirichlet()
+    by_priors = fast_slow(identified_by_priors=True)
+    assert by_priors.replace(magnitude="mag").identified_by_priors is True
+    ordered = by_priors.replace(identified_by_priors=False, order_by="x1")
+    assert (ordered.identified_by_priors, ordered.order_by) == (False, "x1")
