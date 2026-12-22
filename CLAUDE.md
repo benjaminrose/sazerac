@@ -74,4 +74,4 @@ Current limitations that matter when editing:
 
 The version is single-sourced in `pyproject.toml`; `sazerac.__version__` reads it from installed metadata, so on a release also update `version` and `date-released` in `CITATION.cff`. Every PR adds a line under `## [Unreleased]` in `CHANGELOG.md` (Keep a Changelog). `src/sazerac/py.typed` marks the package as typed. Optional GPU sampling lives in the `jax` extra.
 
-`.github/dependabot.yml` groups weekly `uv.lock` updates into one pull request; CI skips the slow sampling tests, so run `uv run pytest -m slow` on it when PyMC, PyTensor or nutpie change.
+`.github/dependabot.yml` puts weekly `uv.lock` and GitHub Actions updates into one pull request (`multi-ecosystem-groups`); CI skips the slow sampling tests, so run `uv run pytest -m slow` on it when PyMC, PyTensor or nutpie change.

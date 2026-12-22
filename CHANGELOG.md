@@ -29,7 +29,7 @@ All notable changes to this project are documented here. The format follows
 
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
 - `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
-- Dependabot opens one grouped pull request per week for `uv.lock` updates instead of one per package.
+- Dependabot opens one pull request per week for all `uv.lock` and GitHub Actions updates instead of one per package.
 
 ### Fixed
 
