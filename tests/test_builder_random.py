@@ -26,6 +26,40 @@ def distmod(data: SNData) -> np.ndarray:
     return AstropyFlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z).value
 
 
+# Nonzero population means, so that ignoring a mean changes the draws.
+FIXED = TRUTH | {"x1_mu": 0.8, "c_mu": 0.1}
+N_DRAWS = 50_000
+
+
+def noisy_data() -> SNData:
+    """Five SNe whose m_B measurement variances differ and are not negligible."""
+    base = make_single_population(5, 1)
+    cov = base.covariance.copy()
+    cov[:, 0, 0] = np.array([0.05, 0.1, 0.2, 0.35, 0.5]) ** 2
+    return SNData(base.table, list(base.observables), cov)
+
+
+def assert_independent(draws: np.ndarray) -> None:
+    """Check that the draws of different SNe are uncorrelated."""
+    corr = np.corrcoef(draws, rowvar=False)
+    off_diagonal = corr[~np.eye(len(corr), dtype=bool)]
+    assert np.all(np.abs(off_diagonal) < 5 / np.sqrt(len(draws)))
+
+
+def assert_gaussian_draws(draws: np.ndarray, mean: np.ndarray, var: np.ndarray) -> None:
+    """Check independent Gaussian draws per SN within 5 standard errors."""
+    n = len(draws)
+    assert np.all(np.abs(draws.mean(axis=0) - mean) < 5 * np.sqrt(var / n))
+    assert np.all(np.abs(draws.var(axis=0) - var) < 5 * var * np.sqrt(2 / (n - 1)))
+    assert_independent(draws)
+
+
+def variance_error(draws: np.ndarray) -> np.ndarray:
+    """Return the standard error of each column's sample variance."""
+    squared = (draws - draws.mean(axis=0)) ** 2
+    return np.sqrt(squared.var(axis=0) / len(draws))
+
+
 def test_model_graph_plates():
     model = build_model(make_single_population(20, 1), tripp(), FlatLambdaCDM())
     plates = ModelGraph(model).get_plates()  # raised NotImplementedError before
@@ -58,24 +92,41 @@ def test_predictive_shapes():
 
 
 def test_obs_draws_match_tripp_moments():
-    data = make_single_population(5, 1)
+    data = noisy_data()
     model = build_model(data, tripp(), FlatLambdaCDM())
-    draws = pm.draw(pm.do(model, TRUTH)["obs"], draws=20_000, random_seed=3)
+    draws = pm.draw(pm.do(model, FIXED)["obs"], draws=N_DRAWS, random_seed=3)
 
     mean = (
         distmod(data)
-        + TRUTH["M_B"]
-        + TRUTH["x1_slope"] * TRUTH["x1_mu"]
-        + TRUTH["c_slope"] * TRUTH["c_mu"]
+        + FIXED["M_B"]
+        + FIXED["x1_slope"] * FIXED["x1_mu"]
+        + FIXED["c_slope"] * FIXED["c_mu"]
     )
     var = (
-        TRUTH["sigma_int"] ** 2
-        + (TRUTH["x1_slope"] * TRUTH["x1_sigma"]) ** 2
-        + (TRUTH["c_slope"] * TRUTH["c_sigma"]) ** 2
+        FIXED["sigma_int"] ** 2
+        + (FIXED["x1_slope"] * FIXED["x1_sigma"]) ** 2
+        + (FIXED["c_slope"] * FIXED["c_sigma"]) ** 2
         + data.covariance[:, 0, 0]
     )
-    assert np.all(np.abs(draws.mean(axis=0) - mean) < 4 * np.sqrt(var / len(draws)))
-    np.testing.assert_allclose(draws.var(axis=0), var, rtol=0.05)
+    assert_gaussian_draws(draws, mean, var)
+
+
+def test_observable_without_standardization_does_not_shift_magnitude():
+    data = noisy_data()
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()}, slopes={"c": Linear()}
+    )
+    model = build_model(data, theory, FlatLambdaCDM())
+    fixed = {k: v for k, v in FIXED.items() if k != "x1_slope"}
+    draws = pm.draw(pm.do(model, fixed)["obs"], draws=N_DRAWS, random_seed=6)
+
+    mean = distmod(data) + FIXED["M_B"] + FIXED["c_slope"] * FIXED["c_mu"]
+    var = (
+        FIXED["sigma_int"] ** 2
+        + (FIXED["c_slope"] * FIXED["c_sigma"]) ** 2
+        + data.covariance[:, 0, 0]
+    )
+    assert_gaussian_draws(draws, mean, var)
 
 
 @pytest.mark.parametrize(
@@ -89,30 +140,33 @@ def test_obs_draws_match_tripp_moments():
 def test_obs_draws_follow_nonlinear_shift(
     std: Standardization, params: dict[str, float]
 ):
-    data = make_single_population(5, 1)
+    data = noisy_data()
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": std, "c": Linear()},
     )
     model = build_model(data, theory, FlatLambdaCDM())
-    fixed = {k: v for k, v in TRUTH.items() if k != "x1_slope"}
+    fixed = {k: v for k, v in FIXED.items() if k != "x1_slope"}
     fixed |= {f"x1_{p}": v for p, v in params.items()}
-    draws = pm.draw(pm.do(model, fixed)["obs"], draws=50_000, random_seed=4)
+    draws = pm.draw(pm.do(model, fixed)["obs"], draws=N_DRAWS, random_seed=4)
 
     # Independent simulation of the generative model.
     rng = np.random.default_rng(5)
     shape = (200_000, data.n_sn)
-    x1 = rng.normal(TRUTH["x1_mu"], TRUTH["x1_sigma"], shape)
-    c = rng.normal(TRUTH["c_mu"], TRUTH["c_sigma"], shape)
+    x1 = rng.normal(FIXED["x1_mu"], FIXED["x1_sigma"], shape)
+    c = rng.normal(FIXED["c_mu"], FIXED["c_sigma"], shape)
     reference = (
         distmod(data)
-        + TRUTH["M_B"]
+        + FIXED["M_B"]
         + std.magnitude_shift(x1, **params)
-        + TRUTH["c_slope"] * c
-        + rng.normal(0.0, TRUTH["sigma_int"], shape)
+        + FIXED["c_slope"] * c
+        + rng.normal(0.0, FIXED["sigma_int"], shape)
         + rng.normal(0.0, np.sqrt(data.covariance[:, 0, 0]), shape)
     )
     error = np.sqrt(
         draws.var(axis=0) / len(draws) + reference.var(axis=0) / len(reference)
     )
-    assert np.all(np.abs(draws.mean(axis=0) - reference.mean(axis=0)) < 4 * error)
+    assert np.all(np.abs(draws.mean(axis=0) - reference.mean(axis=0)) < 5 * error)
+    error = np.hypot(variance_error(draws), variance_error(reference))
+    assert np.all(np.abs(draws.var(axis=0) - reference.var(axis=0)) < 5 * error)
+    assert_independent(draws)
