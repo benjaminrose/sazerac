@@ -192,7 +192,7 @@ class SNTheory:
         return {name: dict(props) for name, props in self._resolved.items()}
 
     def summary(self) -> str:
-        """Return a plain-text table of property by population."""
+        """Return the magnitude, a property-by-population table and the components."""
         names = list(self._resolved)
         first = self._resolved[names[0]]
         lines = [
@@ -213,7 +213,26 @@ class SNTheory:
                 for n in names
             ]
             lines.append(key.ljust(width) + "  " + "  ".join(cells))
-        return "\n".join(lines)
+        return "\n".join([*lines, "", "components:", *self._component_lines()])
+
+    def _component_lines(self) -> list[str]:
+        """Return one line per component in use, with its fixed settings."""
+        rows: dict[str, str] = {}
+        for obs in self._observables:
+            for key, role in ((obs, "population"), (f"{obs}_slope", "standardization")):
+                for name, props in self._resolved.items():
+                    if key not in props:
+                        continue
+                    component, own = props[key]
+                    label = f"{obs} {role} [{name}]" if own else f"{obs} {role}"
+                    settings = component.settings()
+                    text = type(component).__name__
+                    if settings:
+                        values = ", ".join(f"{k}={v}" for k, v in settings.items())
+                        text += f"  {values} (fixed)"
+                    rows[label] = text
+        width = max((len(label) for label in rows), default=0)
+        return [f"  {label.ljust(width)}  {text}" for label, text in rows.items()]
 
     def to_spec(self) -> dict[str, Any]:
         """Return a canonical JSON-safe dict that ``from_spec`` rebuilds."""

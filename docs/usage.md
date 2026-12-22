@@ -44,7 +44,7 @@ The graph shows:
 It does not show the latent true values, which are marginalized out of the likelihood, or the distance modulus μ(z), which is computed inside it. Fixed values are not parameters, so they do not appear either:
 
 - a `Fixed` cosmology and its parameter values are on the `cosmology:` line of `summary()`;
-- a fixed `BrokenLinear` break point is not in `summary()`. Look in `analysis.theory.to_spec()["slopes"]`.
+- a fixed `BrokenLinear` break point is under `components:` in `summary()`, marked `(fixed)`.
 
 `save_graph(path)` picks the format from the file extension: `.dot` or `.gv` (DOT source), `.svg`, `.pdf` or `.png`. It also takes the options of `graph()`, `var_names` and `graph_attr`.
 
