@@ -1,4 +1,5 @@
-"""Build the PyMC model whose per-SN likelihood is marginal over latent true values."""
+"""Build the PyMC model whose per-SN likelihood is marginal over latent true values
+and population membership."""
 
 from __future__ import annotations
 
@@ -17,10 +18,11 @@ from pymc.distributions.dist_math import normal_lcdf
 from pytensor.tensor import TensorVariable
 from pytensor.tensor.linalg import cholesky, solve_triangular
 
+from sazerac.components import Component
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import PerformanceWarning
 from sazerac.populations import GaussianForm, Population
-from sazerac.priors import Prior
+from sazerac.priors import Normal, Prior, TanAngle, ordered_normal
 from sazerac.quadrature import gauss_hermite
 from sazerac.sndata import SNData
 from sazerac.sntheory import SNTheory
@@ -31,7 +33,10 @@ __all__ = [
     "Latent",
     "build_model",
     "check_observables",
+    "component_logps",
+    "component_names",
     "marginal_logp",
+    "ordered_means",
     "parameter_groups",
     "parameter_priors",
 ]
@@ -73,20 +78,56 @@ def check_observables(data: SNData, theory: SNTheory) -> tuple[str, ...]:
     return needed
 
 
-def _components(
-    theory: SNTheory,
-) -> dict[str, tuple[Population, Standardization | None]]:
-    if theory.populations:
-        raise NotImplementedError("Multiple populations are not supported yet")
-    resolved = theory.resolved()["all"]
-    out: dict[str, tuple[Population, Standardization | None]] = {}
+def component_names(theory: SNTheory) -> tuple[str, ...]:
+    """Return the names of the mixture components, in the order of their fractions."""
+    return tuple(theory.resolved())
+
+
+@dataclass(frozen=True)
+class _Part:
+    """A component that a population uses for one observable, and its parameters.
+
+    ``names`` maps the component's parameters to model names; ``population`` is None
+    for a component shared through the theory.
+    """
+
+    component: Component
+    names: Mapping[str, str]
+    population: str | None
+
+
+def _parts(theory: SNTheory, population: str) -> dict[str, tuple[_Part, _Part | None]]:
+    """Return a population's distribution and standardization per observable."""
+    resolved = theory.resolved()[population]
+
+    def part(obs: str, key: str) -> _Part | None:
+        if key not in resolved:
+            return None
+        component, own = resolved[key]
+        suffix = f"_{population}" if own else ""
+        names = {p: f"{obs}_{p}{suffix}" for p in component.resolved_priors()}
+        return _Part(component, names, population if own else None)
+
+    out: dict[str, tuple[_Part, _Part | None]] = {}
     for obs in theory.standardized_observables():
-        pop = resolved[obs][0]
-        std = resolved[f"{obs}_slope"][0] if f"{obs}_slope" in resolved else None
-        assert isinstance(pop, Population)
-        assert std is None or isinstance(std, Standardization)
-        out[obs] = (pop, std)
+        distribution = part(obs, obs)
+        assert distribution is not None
+        out[obs] = (distribution, part(obs, f"{obs}_slope"))
     return out
+
+
+def ordered_means(theory: SNTheory) -> tuple[str, tuple[str, ...]] | None:
+    """Return the ordered vector's name and the population means it holds, if any."""
+    if theory.order_by is None or len(theory.populations) < 2:
+        return None
+    means, locations = [], []
+    for population in component_names(theory):
+        part = _parts(theory, population)[theory.order_by][0]
+        assert isinstance(part.component, Population)
+        assert part.component.location is not None
+        locations.append(part.component.location)
+        means.append(part.names[part.component.location])
+    return f"{theory.order_by}_{locations[0]}_ordered", tuple(means)
 
 
 def _parameters(
@@ -97,18 +138,20 @@ def _parameters(
     owners: dict[str, str] = {}
     groups: dict[str, str] = {}
 
-    def add(
-        priors: Mapping[str, Prior], owner: str, group: str, prefix: str = ""
-    ) -> None:
-        for p, prior in priors.items():
-            key = f"{prefix}{p}"
-            if key in out:
-                raise ValueError(
-                    f"Parameter name {key!r} is declared by both {owners[key]} and "
-                    f"{owner}; rename one of the parameters"
-                )
+    def claim(key: str, owner: str) -> None:
+        if key in owners:
+            raise ValueError(
+                f"Parameter name {key!r} is declared by both {owners[key]} and "
+                f"{owner}; rename one of the parameters or populations"
+            )
+        owners[key] = owner
+
+    def add(priors: Mapping[str, Prior], owner: str, group: str) -> None:
+        for key, prior in priors.items():
+            claim(key, owner)
+            if isinstance(prior, TanAngle):
+                claim(f"{key}_angle", owner)
             out[key] = prior
-            owners[key] = owner
             groups[key] = group
 
     intrinsic = "Intrinsic SN"
@@ -116,22 +159,42 @@ def _parameters(
     add({"sigma_int": theory.dispersion}, "the intrinsic dispersion", intrinsic)
     name = type(cosmology).__name__
     add(cosmology.resolved_priors(), f"cosmology {name}", f"Cosmology: {name}")
-    for obs, (pop, std) in _components(theory).items():
-        name = type(pop).__name__
-        add(
-            pop.resolved_priors(),
-            f"population {name} on {obs!r}",
-            f"{obs} population: {name}",
-            f"{obs}_",
-        )
-        if std is not None:
-            name = type(std).__name__
+
+    if len(theory.populations) > 1:
+        add({"fraction": theory.fractions}, "the population fractions", "Populations")
+    order = ordered_means(theory)
+    if order is not None:
+        claim(order[0], f"the order of the {theory.order_by} means")
+        groups[order[0]] = "Populations"
+    for population in theory.populations:
+        if population.magnitude_offset is not None:
             add(
-                std.resolved_priors(),
-                f"standardization {name} on {obs!r}",
-                f"{obs} standardization: {name}",
-                f"{obs}_",
+                {f"M_B_offset_{population.name}": population.magnitude_offset},
+                f"the magnitude offset of population {population.name!r}",
+                f"Population: {population.name}",
             )
+
+    parts = {name: _parts(theory, name) for name in component_names(theory)}
+    shared_done = set()
+    for obs in theory.standardized_observables():
+        for population_parts in parts.values():
+            for role, part in zip(
+                ("population", "standardization"), population_parts[obs], strict=True
+            ):
+                if part is None:
+                    continue
+                if part.population is None and (obs, role) in shared_done:
+                    continue  # another population already added this shared one
+                name = type(part.component).__name__
+                owner = f"{role} {name} on {obs!r}"
+                group = f"{obs} {role}: {name}"
+                if part.population is None:
+                    shared_done.add((obs, role))
+                else:
+                    owner += f" of population {part.population!r}"
+                    group = f"Population: {part.population}"
+                priors = part.component.resolved_priors()
+                add({part.names[p]: v for p, v in priors.items()}, owner, group)
     return out, groups
 
 
@@ -481,45 +544,135 @@ def marginal_logp(
     return pt.logsumexp(node_logp + log_weight, axis=-1)
 
 
+_SLOW_CASE = "({}) numerically alongside a closed-form broken-linear one ({}){}"
 _SLOW_KINKS = (
-    "Model integrates a kinked standardization ({kinked}) numerically alongside a "
-    "closed-form broken-linear one ({closed}), as with two BrokenLinear "
+    "Model integrates a kinked standardization {cases}, as with two BrokenLinear "
     "standardizations. Every piece of the kinked latent is integrated separately for "
     "each side of the closed-form break, so logp+grad is comparatively slow: "
     "{note}"
 )
 _SLOW_NOTE = (
     "about 1.35 s per call at 15,000 SNe on an Apple M2 Pro, about 40x a model with "
-    "one broken-linear standardization (33 ms) and about 55x an all-linear one (25 ms)."
+    "one broken-linear standardization (33 ms) and about 55x an all-linear one (25 ms),"
+    " for each such population."
 )
 
 
-def _warn_if_slow(
-    components: Mapping[str, tuple[Population, Standardization | None]],
-    own: Callable[[str, Any], dict[str, Any]],
-) -> None:
+def _warn_if_slow(theory: SNTheory, latents: Mapping[str, Sequence[Latent]]) -> None:
     """Warn (``PerformanceWarning``) for a kinked quadrature latent beside a break."""
-    closed: list[str] = []
-    kinked: list[str] = []
-    for obs, (_, std) in components.items():
-        if std is None:
-            continue
-        params = own(obs, std)
-        shift = std.marginal_form(**params)
-        if isinstance(shift, BrokenLinearShift) and not closed:
-            closed.append(obs)
-        elif (shift is None or isinstance(shift, BrokenLinearShift)) and std.kinks(
-            **params
-        ):
-            kinked.append(obs)
-    if closed and kinked:
+    observables = theory.standardized_observables()
+    slow: list[str] = []
+    for population, lats in latents.items():
+        closed: list[str] = []
+        kinked: list[str] = []
+        for obs, lat in zip(observables, lats, strict=True):
+            broken = isinstance(lat.shift, BrokenLinearShift)
+            if broken and not closed:
+                closed.append(obs)
+            elif (lat.shift is None or broken) and lat.kinks:
+                kinked.append(obs)
+        if closed and kinked:
+            where = f" in population {population!r}" if theory.populations else ""
+            slow.append(_SLOW_CASE.format(", ".join(kinked), closed[0], where))
+    if slow:
         warnings.warn(
-            _SLOW_KINKS.format(
-                kinked=", ".join(kinked), closed=closed[0], note=_SLOW_NOTE
-            ),
+            _SLOW_KINKS.format(cases="; ".join(slow), note=_SLOW_NOTE),
             PerformanceWarning,
             stacklevel=3,
         )
+
+
+def _latents(
+    theory: SNTheory, population: str, params: Mapping[str, Any]
+) -> list[Latent]:
+    """Return a population's latent true values, one per standardized observable."""
+    out = []
+    for obs, (distribution, standardization) in _parts(theory, population).items():
+        assert isinstance(distribution.component, Population)
+        form = distribution.component.form(
+            **{p: params[n] for p, n in distribution.names.items()}
+        )
+        if not isinstance(form, GaussianForm):
+            raise NotImplementedError(
+                f"Population for {obs!r} returned {type(form).__name__}; "
+                "only GaussianForm is supported"
+            )
+        mean = pt.as_tensor(form.mean, dtype="float64")
+        sigma = pt.as_tensor(form.sigma, dtype="float64")
+        if standardization is None:
+            out.append(Latent(mean, sigma, LinearShift(0.0)))
+            continue
+        std = standardization.component
+        assert isinstance(std, Standardization)
+        own = {p: params[n] for p, n in standardization.names.items()}
+        magnitude = partial(std.magnitude_shift, **own)
+        kinks = tuple(std.kinks(**own))
+        out.append(Latent(mean, sigma, std.marginal_form(**own), magnitude, kinks))
+    return out
+
+
+def component_logps(
+    o: TensorVariable,
+    cov: np.ndarray,
+    offset: TensorVariable,
+    params: Mapping[str, TensorVariable],
+    theory: SNTheory,
+    n_quadrature: int = DEFAULT_NODES,
+) -> TensorVariable:
+    """Return the (n_sn, n_components) log-likelihood terms, fractions included.
+
+    Their log-sum-exp over components is each SN's log-likelihood. ``params`` maps model
+    parameter names to values, and ``offset`` is mu(z) + M_B.
+    """
+    names = component_names(theory)
+    terms = []
+    for name in names:
+        shift = params.get(f"M_B_offset_{name}")
+        terms.append(
+            marginal_logp(
+                o,
+                cov,
+                offset if shift is None else offset + shift,
+                params["sigma_int"],
+                _latents(theory, name, params),
+                n_quadrature,
+            )
+        )
+    out = pt.stack(terms, axis=1)
+    return out if len(names) == 1 else out + pt.log(params["fraction"])
+
+
+def _draw_shift(
+    theory: SNTheory,
+    population: str,
+    params: Mapping[str, np.ndarray],
+    rng: np.random.Generator,
+    shape: tuple[int, ...],
+) -> np.ndarray:
+    """Draw magnitude shifts of SNe in a population from its latent true values."""
+    out = np.zeros(shape) + params.get(f"M_B_offset_{population}", 0.0)
+
+    def flat(value: np.ndarray) -> Any:
+        """Return a float, or one value per draw if the parameter is batched."""
+        value = np.asarray(value)
+        if value.size == 1:
+            return value.item()
+        return np.broadcast_to(value, shape).ravel()
+
+    for distribution, standardization in _parts(theory, population).values():
+        if standardization is None:
+            continue
+        assert isinstance(distribution.component, Population)
+        assert isinstance(standardization.component, Standardization)
+        true_value = distribution.component.draw(
+            rng,
+            math.prod(shape),
+            **{p: flat(params[n]) for p, n in distribution.names.items()},
+        ).reshape(shape)
+        out = out + standardization.component.magnitude_shift(
+            true_value, **{p: params[n] for p, n in standardization.names.items()}
+        )
+    return out
 
 
 def build_model(
@@ -529,11 +682,11 @@ def build_model(
     name: str = "sazerac",
     n_quadrature: int = DEFAULT_NODES,
 ) -> pm.Model:
-    """Build a single-population model with per-SN marginal likelihoods.
+    """Build a model with one marginal likelihood term per SN.
 
     The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
-    the full per-SN marginal over all observables (stored as data ``"observations"``).
-    ``name`` labels the analysis; it is not used as a PyMC name prefix.
+    the full per-SN marginal over all observables (stored as data ``"observations"``)
+    and populations. ``name`` labels the analysis; it is not used as a PyMC name prefix.
     ``n_quadrature`` is the node count per numerically integrated latent (per piece
     between kinks for a latent with kinks).
 
@@ -542,72 +695,39 @@ def build_model(
     pair a drawn m_B with them: the standardization trend would look washed out.
     """
     observables = check_observables(data, theory)
-    components = _components(theory)
+    theory.check_identified()
     idx = [data.observables.index(o) for o in observables]
     values = np.asarray(data.values[:, idx], dtype=float)
     cov = np.asarray(data.covariance[:, idx][:, :, idx], dtype=float)
+    components = component_names(theory)
+    mixture = len(components) > 1
 
     coords = {"sn": np.arange(data.n_sn), "observable": list(observables)}
+    if mixture:
+        coords["population"] = list(components)
     with pm.Model(coords=coords) as model:
         observations = pm.Data("observations", values, dims=("sn", "observable"))
-        params = {
-            n: p.to_pymc(n) for n, p in parameter_priors(theory, cosmology).items()
-        }
-
-        def own(obs: str, component: Any) -> dict[str, Any]:
-            return {p: params[f"{obs}_{p}"] for p in component.resolved_priors()}
-
-        # Per latent: population mean and sigma, then standardization params.
-        flat: list[Any] = []
-        std_info: list[tuple[Standardization | None, list[str]]] = []
-        for obs, (pop, std) in components.items():
-            form = pop.form(**own(obs, pop))
-            if not isinstance(form, GaussianForm):
-                raise NotImplementedError(
-                    f"Population for {obs!r} returned {type(form).__name__}; "
-                    "only GaussianForm is supported"
-                )
-            std_params = {} if std is None else own(obs, std)
-            flat += [form.mean, form.sigma, *std_params.values()]
-            std_info.append((std, list(std_params)))
-        _warn_if_slow(components, own)
+        params = _create_parameters(theory, cosmology)
+        _warn_if_slow(theory, {c: _latents(theory, c, params) for c in components})
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}
         offset = cosmology.distmod(data.z, **cosmo) + params["M_B"]
 
-        # Every tensor the marginal needs is a CustomDist parameter.
-        flat = [offset, params["sigma_int"], *flat]
-        flat = [pt.as_tensor(x, dtype="float64") for x in flat]
-
-        def unpack(args: Sequence[Any]) -> tuple[Any, Any, list[Any]]:
-            """Split the parameters into offset, sigma_int and per-latent groups."""
-            it = iter(args)
-            off, sig_int = next(it), next(it)
-            groups = []
-            for std, names in std_info:
-                mean, sigma = next(it), next(it)
-                groups.append((std, mean, sigma, {n: next(it) for n in names}))
-            return off, sig_int, groups
+        # Every tensor the marginal needs is a CustomDist parameter: the offset, the
+        # named parameters that are not already part of it, and the other observables.
+        names = [n for n in params if n != "M_B" and n not in cosmo]
 
         def logp(value: TensorVariable, *args: TensorVariable) -> TensorVariable:
-            *model_args, others = args
-            off, sig_int, groups = unpack(model_args)
-            lats = []
-            for std, mean, sigma, p in groups:
-                if std is None:
-                    lats.append(Latent(mean, sigma, LinearShift(0.0)))
-                else:
-                    shift = std.marginal_form(**p)
-                    magnitude = partial(std.magnitude_shift, **p)
-                    kinks = tuple(std.kinks(**p))
-                    lats.append(Latent(mean, sigma, shift, magnitude, kinks))
+            off, *named, others = args
             o = pt.concatenate([value[:, None], others], axis=1)
             # An offset of +inf marks an impossible universe: zero likelihood. The
             # marginal gets a finite stand-in, so no NaN reaches the gradient. Any
             # other non-finite offset is an error in the cosmology and stays visible.
             impossible = pt.eq(off, np.inf)
             off = pt.switch(impossible, 0.0, off)
-            per_sn = marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
+            by_name = dict(zip(names, named, strict=True))
+            terms = component_logps(o, cov, off, by_name, theory, n_quadrature)
+            per_sn = pt.logsumexp(terms, axis=1) if mixture else terms[:, 0]
             return pt.switch(impossible, -np.inf, per_sn)
 
         def random(
@@ -616,25 +736,59 @@ def build_model(
             size: tuple[int, ...] | None,
         ) -> np.ndarray:
             """Draw magnitudes from their marginal; observed others are not used."""
-            off, sig_int, groups = unpack(args[:-1])
+            off, *named, _ = args
+            by_name = dict(zip(names, named, strict=True))
             shape = (data.n_sn,) if size is None else tuple(size)
-            magnitude = off + rng.normal(0.0, sig_int, shape)
-            for std, mean, sigma, p in groups:
-                if std is not None:
-                    true_value = rng.normal(mean, sigma, shape)
-                    magnitude = magnitude + std.magnitude_shift(true_value, **p)
+            magnitude = off + rng.normal(0.0, by_name["sigma_int"], shape)
+            shifts = [_draw_shift(theory, c, by_name, rng, shape) for c in components]
+            if mixture:
+                edges = np.cumsum(by_name["fraction"], axis=-1)[..., :-1]
+                chosen = np.sum(rng.random(shape)[..., None] > edges, axis=-1)
+                magnitude = magnitude + np.take_along_axis(
+                    np.stack(shifts, axis=-1), chosen[..., None], axis=-1
+                ).squeeze(-1)
+            else:
+                magnitude = magnitude + shifts[0]
             return magnitude + rng.normal(0.0, np.sqrt(cov[:, 0, 0]), shape)
 
         # The observed value is the magnitude column, so "obs" has dims ("sn",) and one
         # pointwise term per SN; the other observables are its last parameter.
+        shapes = ["(p)" if mixture and n == "fraction" else "()" for n in names]
         pm.CustomDist(
             "obs",
-            *flat,
+            pt.as_tensor(offset, dtype="float64"),
+            *(params[n] for n in names),
             observations[:, 1:],
             logp=logp,
             random=random,
-            signature=",".join(["()"] * len(flat)) + ",(k)->()",
+            signature=",".join(["()", *shapes, "(k)"]) + "->()",
             observed=values[:, 0],
             dims="sn",
         )
     return model
+
+
+def _create_parameters(
+    theory: SNTheory, cosmology: Cosmology
+) -> dict[str, TensorVariable]:
+    """Create every parameter in the active model and return them by name.
+
+    Ordered population means are entries of one increasing vector.
+    """
+    priors = parameter_priors(theory, cosmology)
+    order = ordered_means(theory)
+    entries: dict[str, TensorVariable] = {}
+    params: dict[str, TensorVariable] = {}
+    for name, prior in priors.items():
+        if name in entries:
+            params[name] = pm.Deterministic(name, entries[name])
+        elif name == "fraction" and len(theory.populations) > 1:
+            params[name] = prior.to_pymc(name, dims="population")
+            if order is not None:
+                vector_name, means = order
+                normals = [p for m in means if isinstance(p := priors[m], Normal)]
+                vector = ordered_normal(vector_name, normals, dims="population")
+                entries = {mean: vector[k] for k, mean in enumerate(means)}
+        else:
+            params[name] = prior.to_pymc(name)
+    return params

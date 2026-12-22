@@ -4,19 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from types import MappingProxyType
 from typing import Any
 
 from sazerac import components, priors
 from sazerac.components import Component
 from sazerac.populations import Population
-from sazerac.priors import Prior
+from sazerac.priors import Dirichlet, Prior
 from sazerac.standardizations import Standardization
 
 __all__ = ["SNTheory", "SNPopulation"]
 
 DEFAULT_ABSOLUTE_MAGNITUDE = priors.Normal(-19.0, 0.5)
 DEFAULT_DISPERSION = priors.HalfCauchy(0.1)
+DEFAULT_FRACTIONS = Dirichlet()
+
+_RESERVED_NAMES = ("outlier", "contaminant")
+_GUIDE = "https://sazerac.readthedocs.io/en/latest/usage.html#keeping-populations-apart"
 
 _THEORY_KEYS = (
     "magnitude",
@@ -25,19 +30,40 @@ _THEORY_KEYS = (
     "absolute_magnitude",
     "dispersion",
     "populations",
+    "fractions",
+    "order_by",
+    "identified_by_priors",
 )
-_POPULATION_KEYS = ("name", "distributions", "slopes")
+_POPULATION_KEYS = ("name", "distributions", "slopes", "magnitude_offset")
 
 
 @dataclass(frozen=True)
 class SNPopulation:
-    """A named population that overrides theory-level properties."""
+    """A named population that overrides theory-level properties.
+
+    ``magnitude_offset`` is the prior on its shift from the absolute magnitude; None
+    makes the population a magnitude reference.
+    """
 
     name: str
     distributions: Mapping[str, Population] = field(default_factory=dict)
     slopes: Mapping[str, Standardization] = field(default_factory=dict)
+    magnitude_offset: Prior | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError(f"Population name must be a string, got {self.name!r}")
+        if not self.name.isidentifier() or self.name in _RESERVED_NAMES:
+            raise ValueError(
+                f"Population name {self.name!r} must be a valid Python identifier, "
+                f"because it is part of parameter names, and not one of the reserved "
+                f"names {_RESERVED_NAMES}"
+            )
+        offset = self.magnitude_offset
+        if offset is not None and not isinstance(offset, Prior):
+            raise TypeError(
+                f"magnitude_offset must be a Prior, got {type(offset).__name__}"
+            )
         object.__setattr__(
             self, "distributions", MappingProxyType(dict(self.distributions))
         )
@@ -65,7 +91,13 @@ def _check_types(
 
 
 class SNTheory:
-    """Declares how observables are distributed and standardized, per population."""
+    """Declares how observables are distributed and standardized, per population.
+
+    Populations of the same form need ``order_by="x1"``, which lists them in ascending
+    order of their mean of that observable, or ``identified_by_priors=True``, which
+    says that your own priors already keep them apart. See `Keeping populations apart
+    <https://sazerac.readthedocs.io/en/latest/usage.html#keeping-populations-apart>`_.
+    """
 
     def __init__(
         self,
@@ -75,6 +107,9 @@ class SNTheory:
         absolute_magnitude: Prior = DEFAULT_ABSOLUTE_MAGNITUDE,
         dispersion: Prior = DEFAULT_DISPERSION,
         populations: Sequence[SNPopulation] = (),
+        fractions: Dirichlet = DEFAULT_FRACTIONS,
+        order_by: str | None = None,
+        identified_by_priors: bool = False,
     ) -> None:
         for label, prior in (
             ("absolute_magnitude", absolute_magnitude),
@@ -82,6 +117,16 @@ class SNTheory:
         ):
             if not isinstance(prior, Prior):
                 raise TypeError(f"{label} must be a Prior, got {type(prior).__name__}")
+        if not isinstance(fractions, Dirichlet):
+            raise TypeError(
+                f"fractions must be a Dirichlet, got {type(fractions).__name__}"
+            )
+        if order_by is not None and not isinstance(order_by, str):
+            raise TypeError(f"order_by must be an observable name, got {order_by!r}")
+        if not isinstance(identified_by_priors, bool):
+            raise TypeError(
+                f"identified_by_priors must be a bool, got {identified_by_priors!r}"
+            )
         self._magnitude = magnitude
         self._distributions: Mapping[str, Population] = MappingProxyType(
             dict(distributions or {})
@@ -92,7 +137,11 @@ class SNTheory:
         self._absolute_magnitude = absolute_magnitude
         self._dispersion = dispersion
         self._populations: tuple[SNPopulation, ...] = tuple(populations)
+        self._fractions = fractions
+        self._order_by = order_by
+        self._identified_by_priors = identified_by_priors
         self._observables, self._resolved = self._resolve()
+        self._check_mixture()
 
     @property
     def magnitude(self) -> str:
@@ -124,6 +173,21 @@ class SNTheory:
         """The declared populations."""
         return self._populations
 
+    @property
+    def fractions(self) -> Dirichlet:
+        """Prior on the fraction of SNe in each population."""
+        return self._fractions
+
+    @property
+    def order_by(self) -> str | None:
+        """The observable whose population means are in ascending order."""
+        return self._order_by
+
+    @property
+    def identified_by_priors(self) -> bool:
+        """Whether the declared priors alone keep the populations apart."""
+        return self._identified_by_priors
+
     def replace(
         self,
         *,
@@ -133,11 +197,14 @@ class SNTheory:
         absolute_magnitude: Prior | None = None,
         dispersion: Prior | None = None,
         populations: Sequence[SNPopulation] | None = None,
+        fractions: Dirichlet | None = None,
+        order_by: str | None = None,
+        identified_by_priors: bool | None = None,
     ) -> SNTheory:
-        """Return a new theory with the given parts changed.
+        """Return a new theory with the given parts changed; None means unchanged.
 
         ``distributions`` and ``slopes`` merge by observable; ``populations`` is
-        replaced as a whole.
+        replaced as a whole. Removing ``order_by`` needs a new ``SNTheory``.
         """
         return type(self)(
             magnitude=self._magnitude if magnitude is None else magnitude,
@@ -150,6 +217,13 @@ class SNTheory:
             ),
             dispersion=self._dispersion if dispersion is None else dispersion,
             populations=self._populations if populations is None else populations,
+            fractions=self._fractions if fractions is None else fractions,
+            order_by=self._order_by if order_by is None else order_by,
+            identified_by_priors=(
+                self._identified_by_priors
+                if identified_by_priors is None
+                else identified_by_priors
+            ),
         )
 
     def _resolve(
@@ -211,6 +285,73 @@ class SNTheory:
         }
         return tuple(observables), ordered
 
+    def _check_mixture(self) -> None:
+        """Check the options that relate populations to each other."""
+        if self._populations and all(
+            p.magnitude_offset is not None for p in self._populations
+        ):
+            raise ValueError(
+                "Every population has a magnitude_offset; leave it out of one, which "
+                "is then the reference that the absolute magnitude describes"
+            )
+        if self._order_by is None:
+            return
+        if self._identified_by_priors:
+            raise ValueError(
+                "Give either order_by or identified_by_priors=True, not both"
+            )
+        if len(self._populations) < 2:
+            return
+        obs = self._order_by
+        if obs not in self._observables:
+            raise ValueError(
+                f"order_by={obs!r} is not an observable with a distribution; "
+                f"choose one of {list(self._observables)}"
+            )
+        for name, props in self._resolved.items():
+            component, own = props[obs]
+            where = f"order_by={obs!r}: population {name!r}"
+            if not own:
+                raise ValueError(
+                    f"{where} uses the shared {obs!r} distribution, so its mean "
+                    "cannot be ordered; give every population its own distribution, "
+                    "order by an observable whose distributions differ, or use "
+                    "identified_by_priors=True"
+                )
+            assert isinstance(component, Population)
+            kind = type(component).__name__
+            if component.location is None:
+                raise ValueError(
+                    f"{where} uses {kind}, which declares no location parameter "
+                    "(the name of its mean)"
+                )
+            prior = component.resolved_priors().get(component.location)
+            if not isinstance(prior, priors.Normal):
+                raise ValueError(
+                    f"{where} needs a Normal prior on {component.location!r}, "
+                    f"got {type(prior).__name__}"
+                )
+
+    def check_identified(self) -> None:
+        """Raise if populations of the same form could swap labels.
+
+        Two populations have the same form when every observable has the same
+        distribution class in both; slope classes do not tell populations apart.
+        """
+        if self._order_by is not None or self._identified_by_priors:
+            return
+        for (a, first), (b, second) in combinations(self._resolved.items(), 2):
+            if all(
+                type(first[obs][0]) is type(second[obs][0]) for obs in self._observables
+            ):
+                raise ValueError(
+                    f"Populations {a!r} and {b!r} have the same form, so they could "
+                    "swap labels during sampling. Use order_by (for example "
+                    'order_by="x1") to list the populations in ascending order of '
+                    "their mean of that observable. Use identified_by_priors=True if "
+                    f"your own priors already keep them apart. See {_GUIDE}"
+                )
+
     def standardized_observables(self) -> tuple[str, ...]:
         """Return observables with a latent distribution in declaration order."""
         return self._observables
@@ -227,6 +368,7 @@ class SNTheory:
             f"magnitude: {self._magnitude}",
             f"absolute magnitude prior: {self._absolute_magnitude}",
             f"dispersion prior: {self._dispersion}",
+            *self._mixture_lines(),
             "",
         ]
         width = max([len("property"), *(len(k) for k in first)])
@@ -242,6 +384,24 @@ class SNTheory:
             ]
             lines.append(key.ljust(width) + "  " + "  ".join(cells))
         return "\n".join([*lines, "", "components:", *self._component_lines()])
+
+    def _mixture_lines(self) -> list[str]:
+        """Return the summary lines of the options that relate populations."""
+        lines = [
+            f"magnitude offset [{p.name}] prior: {p.magnitude_offset}"
+            for p in self._populations
+            if p.magnitude_offset is not None
+        ]
+        several = len(self._populations) > 1
+        if several:
+            lines.append(f"fractions prior: {self._fractions}")
+        if self._order_by is not None:
+            order = " < ".join(self._resolved)
+            how = order if several else "ignored with one population"
+            lines.append(f"populations: ordered by mean {self._order_by}, {how}")
+        elif self._identified_by_priors:
+            lines.append("populations: identified by priors")
+        return lines
 
     def _component_lines(self) -> list[str]:
         """Return one line per component in use, with its fixed settings."""
@@ -277,9 +437,17 @@ class SNTheory:
                         k: v.to_spec() for k, v in p.distributions.items()
                     },
                     "slopes": {k: v.to_spec() for k, v in p.slopes.items()},
+                    "magnitude_offset": (
+                        None
+                        if p.magnitude_offset is None
+                        else p.magnitude_offset.to_spec()
+                    ),
                 }
                 for p in self._populations
             ],
+            "fractions": self._fractions.to_spec(),
+            "order_by": self._order_by,
+            "identified_by_priors": self._identified_by_priors,
         }
 
     @classmethod
@@ -296,13 +464,18 @@ class SNTheory:
             _check_keys(f"population spec {i}", entry, _POPULATION_KEYS)
             if not isinstance(entry["name"], str):
                 raise ValueError(f"'name' in population spec {i} must be a string")
+            offset = entry["magnitude_offset"]
             pops.append(
                 SNPopulation(
                     entry["name"],
                     _populations(entry["distributions"]),
                     _standardizations(entry["slopes"]),
+                    None if offset is None else priors.from_spec(offset),
                 )
             )
+        fractions = priors.from_spec(spec["fractions"])
+        if not isinstance(fractions, Dirichlet):
+            raise ValueError("'fractions' in theory spec must be a Dirichlet prior")
         return cls(
             magnitude=spec["magnitude"],
             distributions=_populations(spec["distributions"]),
@@ -310,6 +483,9 @@ class SNTheory:
             absolute_magnitude=priors.from_spec(spec["absolute_magnitude"]),
             dispersion=priors.from_spec(spec["dispersion"]),
             populations=pops,
+            fractions=fractions,
+            order_by=spec["order_by"],
+            identified_by_priors=spec["identified_by_priors"],
         )
 
     def __repr__(self) -> str:

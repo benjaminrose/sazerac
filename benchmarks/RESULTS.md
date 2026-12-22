@@ -1,4 +1,4 @@
-# Single-population benchmark results
+# Benchmark results
 
 - Date: 2026-12-20
 - Machine: Apple M2 Pro, 12 cores; macOS 27.2.1
@@ -27,3 +27,18 @@ Medians: slope_low -0.198, slope_high -0.050, break_point 0.013 (truth 0.0); M_B
 Compile is model build plus the first compile and call of logp-and-gradient. The logp+grad time is the mean of 200 calls at points jittered by 1e-3 about the initial point. Sample wall time includes model build and SNData validation inside `Sazerac`, nutpie's own compile, sampling and the log-likelihood and convergence computation. Peak RSS is the cumulative process maximum of one run over all theories, so rows 2 and 3 are not attributable to their theory (use `--theory` to run each separately). Posterior medians of M_B, Om0, x1_slope and c_slope matched truth to within about 0.01 (c_slope 2.992 vs 3.0) for the linear and quadratic runs.
 
 Interpretation: sampling time is roughly the per-gradient cost times the number of gradient evaluations. Quadrature about doubles the gradient cost against the closed-form linear model. The broken-linear model is cheaper per gradient than quadrature yet took longer overall; this implies more gradient evaluations per draw (inferred from wall time divided by per-gradient time, not measured), plausibly from the poorly identified break under misspecification. The logp+grad timing uses PyTensor's compiled function, while nutpie uses its own backend, so the two are only indicative of each other.
+
+### Two populations
+
+- Date: 2026-12-22, same machine
+- Software: Python 3.14.10 (free-threaded build), PyMC 6.5.0, PyTensor 3.4.1, nutpie 0.16.11
+- Commands: `uv run python benchmarks/single_population.py --theory two_populations`, then the same with `--theory linear`
+
+15,000 SNe drawn from two populations that differ in x1 (`TWO_TRUTH`: means -1.2 and 0.5, widths 0.6, 40% fast), fitted with `order_by="x1"` and shared linear slopes. The one-population row was rerun on the same day because the software differs from the runs above. Each row is one dataset and one run, in its own process.
+
+| Theory | Compile (s) | logp+grad (ms) | Sample wall (s) | Max R-hat | Min bulk ESS | Divergences | Mean n_steps | Mean depth | Peak RSS (GB) |
+|---|---|---|---|---|---|---|---|---|---|
+| Two populations, Linear / Linear | 7.4 | 40.3 | 546.7 | 1.010 | 509 | 0 | 9.3 | 3.0 | 1.16 |
+| One population, Linear / Linear | 9.3 | 20.6 | 186.6 | 1.006 | 1008 | 0 | 6.8 | 2.8 | 1.12 |
+
+Medians: x1_mu_fast -1.212, x1_mu_slow 0.485, fraction_fast 0.389, x1_slope -0.148, c_slope 3.013, M_B -19.296, Om0 0.303. The fit passes `check_convergence`, but only just (R-hat 1.0098 against a limit of 1.01), so use more than 500 draws for a real analysis. A second population doubles the cost of one gradient, as expected from one marginal likelihood per population, and sampling takes 2.9 times as long because each draw also needs more steps.

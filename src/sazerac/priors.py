@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, ClassVar
 
+import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
+from pymc.distributions.transforms import ordered
 from pytensor.tensor import TensorVariable
 
 Dims = str | tuple[str, ...] | None
+
+_MAX_REDRAWS = 10_000
 
 
 def _as_floats(obj: Prior) -> None:
@@ -133,8 +137,117 @@ class TanAngle(Prior):
         return pm.Deterministic(name, pt.tan(angle), dims=dims)
 
 
+@dataclass(frozen=True)
+class TruncatedNormal(Prior):
+    """Normal prior with mean ``mu`` and sd ``sigma``, cut to ``[lower, upper]``."""
+
+    mu: float
+    sigma: float
+    lower: float
+    upper: float
+
+    def _validate(self) -> None:
+        if self.sigma <= 0:
+            raise ValueError(f"TruncatedNormal.sigma must be > 0, got {self.sigma}")
+        if not self.lower < self.upper:
+            raise ValueError(
+                "TruncatedNormal requires lower < upper, "
+                f"got {self.lower}, {self.upper}"
+            )
+
+    def to_pymc(self, name: str, dims: Dims = None) -> TensorVariable:
+        return pm.TruncatedNormal(
+            name,
+            mu=self.mu,
+            sigma=self.sigma,
+            lower=self.lower,
+            upper=self.upper,
+            dims=dims,
+        )
+
+
+@dataclass(frozen=True)
+class Dirichlet(Prior):
+    """Symmetric Dirichlet prior on fractions that sum to 1 along one dimension."""
+
+    concentration: float = 1.0
+
+    def _validate(self) -> None:
+        if self.concentration <= 0:
+            raise ValueError(
+                f"Dirichlet.concentration must be > 0, got {self.concentration}"
+            )
+
+    def to_pymc(self, name: str, dims: Dims = None) -> TensorVariable:
+        if not isinstance(dims, str):
+            raise ValueError(f"Dirichlet prior {name!r} needs one dimension name")
+        size = len(pm.modelcontext(None).coords[dims])
+        return pm.Dirichlet(name, a=np.full(size, self.concentration), dims=dims)
+
+
+def _ordered_logp(
+    value: TensorVariable, mu: TensorVariable, sigma: TensorVariable
+) -> TensorVariable:
+    # Omits the constant -log P(ordered). Sampling does not need it, but Bayes factors
+    # do (design build step 11).
+    return pt.sum(pm.logp(pm.Normal.dist(mu, sigma), value), axis=-1)
+
+
+def _ordered_random(
+    mu: np.ndarray,
+    sigma: np.ndarray,
+    rng: np.random.Generator,
+    size: tuple[int, ...] | None,
+) -> np.ndarray:
+    """Draw independent normals, redrawing every row that is not increasing."""
+    shape = np.broadcast_shapes(np.shape(mu), np.shape(sigma))
+    if size is not None:
+        shape = (*size, shape[-1])
+    mu, sigma = np.broadcast_to(mu, shape), np.broadcast_to(sigma, shape)
+    out = rng.normal(mu, sigma)
+    for _ in range(_MAX_REDRAWS):
+        unordered = ~(np.diff(out, axis=-1) > 0).all(axis=-1)
+        if not unordered.any():
+            return out
+        out[unordered] = rng.normal(mu[unordered], sigma[unordered])
+    raise ValueError(
+        f"no increasing draw in {_MAX_REDRAWS} tries: the priors contradict the order"
+    )
+
+
+def ordered_normal(name: str, priors: Sequence[Normal], dims: str) -> TensorVariable:
+    """Create the vector ``name`` of normals constrained to increase along ``dims``."""
+    mu = np.array([p.mu for p in priors])
+    sigma = np.array([p.sigma for p in priors])
+    # The ordered transform needs a strictly increasing start, also for equal means.
+    step = 0.5 * sigma.min()
+    start = np.sort(mu) + step * (np.arange(len(mu)) - (len(mu) - 1) / 2)
+    return pm.CustomDist(
+        name,
+        mu,
+        sigma,
+        logp=_ordered_logp,
+        random=_ordered_random,
+        signature="(k),(k)->(k)",
+        # Not ``initval``, which pm.do and pm.observe reject.
+        support_point=lambda rv, size, mu, sigma: pt.as_tensor(start),
+        class_name="OrderedNormal",
+        transform=ordered,
+        dims=dims,
+    )
+
+
 _REGISTRY: dict[str, type[Prior]] = {
-    cls.__name__: cls for cls in (Normal, HalfNormal, HalfCauchy, Uniform, TanAngle)
+    cls.__name__: cls
+    for cls in (
+        Normal,
+        HalfNormal,
+        HalfCauchy,
+        Uniform,
+        TanAngle,
+        TruncatedNormal,
+        Dirichlet,
+    )
 }
 
 

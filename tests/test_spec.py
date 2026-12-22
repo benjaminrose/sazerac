@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from sazerac import FlatLambdaCDM, SNPopulation, SNTheory
+from sazerac import FlatLambdaCDM, SNPopulation, SNTheory, priors
 from sazerac.populations import Normal
 from sazerac.spec import SPEC_VERSION, model_from_spec, model_to_spec
 from sazerac.standardizations import BrokenLinear, Linear, Quadratic
@@ -42,6 +42,51 @@ def test_populations_roundtrip():
     assert list(t2.resolved()) == ["fast", "slow"]
 
 
+def test_mixture_options_roundtrip():
+    theory = SNTheory(
+        populations=[
+            SNPopulation(
+                "fast",
+                distributions={"x1": Normal()},
+                magnitude_offset=priors.Normal(0.0, 0.1),
+            ),
+            SNPopulation("slow", distributions={"x1": Normal()}),
+        ],
+        fractions=priors.Dirichlet(2.0),
+        order_by="x1",
+    )
+    spec = json.loads(json.dumps(model_to_spec(theory, FlatLambdaCDM())))
+    rebuilt, _ = model_from_spec(spec)
+    assert rebuilt.to_spec() == theory.to_spec() == spec["theory"]
+    assert rebuilt.populations[0].magnitude_offset == priors.Normal(0.0, 0.1)
+    assert rebuilt.populations[1].magnitude_offset is None
+    assert rebuilt.fractions == priors.Dirichlet(2.0)
+    assert (rebuilt.order_by, rebuilt.identified_by_priors) == ("x1", False)
+
+
+@pytest.mark.parametrize("key", ["fractions", "order_by", "identified_by_priors"])
+def test_missing_mixture_key_raises(key):
+    spec = model_to_spec(tripp(), FlatLambdaCDM())
+    del spec["theory"][key]
+    with pytest.raises(ValueError, match=key):
+        model_from_spec(spec)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("fractions", priors.Normal(0.0, 1.0).to_spec()),
+        ("order_by", 3),
+        ("identified_by_priors", "yes"),
+    ],
+)
+def test_malformed_mixture_options_raise(key, value):
+    spec = model_to_spec(tripp(), FlatLambdaCDM())
+    spec["theory"][key] = value
+    with pytest.raises((TypeError, ValueError), match=key):
+        model_from_spec(spec)
+
+
 def test_spec_is_json_safe():
     spec = model_to_spec(tripp(), FlatLambdaCDM())
     assert json.loads(json.dumps(spec)) == spec
@@ -73,7 +118,13 @@ def test_unknown_top_level_and_population_keys_raise():
     with pytest.raises(ValueError, match="extra"):
         model_from_spec(spec | {"extra": 1})
     spec["theory"]["populations"] = [
-        {"name": "a", "distributions": {}, "slopes": {}, "bogus": 1}
+        {
+            "name": "a",
+            "distributions": {},
+            "slopes": {},
+            "magnitude_offset": None,
+            "bogus": 1,
+        }
     ]
     with pytest.raises(ValueError, match="bogus"):
         model_from_spec(spec)
@@ -104,7 +155,18 @@ def test_bool_spec_version_raises():
     [
         ("nope", "populations"),
         (["nope"], "population spec 0"),
-        ([{"name": 3, "distributions": {}, "slopes": {}}], "name"),
+        ([{"name": "a", "distributions": {}, "slopes": {}}], "magnitude_offset"),
+        (
+            [
+                {
+                    "name": 3,
+                    "distributions": {},
+                    "slopes": {},
+                    "magnitude_offset": None,
+                }
+            ],
+            "'name'",
+        ),
     ],
 )
 def test_malformed_population_specs_raise(populations, match):

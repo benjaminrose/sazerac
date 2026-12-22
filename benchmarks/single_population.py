@@ -1,9 +1,11 @@
-"""Roman-scale single-population benchmark: compile, logp+gradient and sampling time.
+"""Roman-scale benchmark: compile, logp+gradient and sampling time.
 
-Every theory is fitted to data drawn with linear truth, so the BrokenLinear break and
-slopes are weakly identified; its sampling time reflects that misspecification and is
-not representative of a correctly specified fit. The `broken_linear_truth` theory
-(not in the default set) draws data with a real break instead.
+The default theories have one population and are fitted to data drawn with linear
+truth, so the BrokenLinear break and slopes are weakly identified; its sampling time
+reflects that misspecification and is not representative of a correctly specified fit.
+The `broken_linear_truth` theory (not in the default set) draws data with a real break
+instead, and `two_populations` (also not in the default set) fits a mixture to data
+drawn from two populations.
 """
 
 import argparse
@@ -18,9 +20,14 @@ from pymc.blocking import DictToArrayBijection
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))  # synthetic data
 
-from synthetic import TRUTH, make_single_population  # noqa: E402
+from synthetic import (  # noqa: E402
+    TRUTH,
+    TWO_TRUTH,
+    make_single_population,
+    make_two_populations,
+)
 
-from sazerac import Sazerac, SNTheory  # noqa: E402
+from sazerac import Sazerac, SNPopulation, SNTheory  # noqa: E402
 from sazerac.builder import DEFAULT_NODES, build_model  # noqa: E402
 from sazerac.cosmology import FlatLambdaCDM  # noqa: E402
 from sazerac.diagnostics import check_convergence  # noqa: E402
@@ -42,6 +49,7 @@ THEORIES: dict[str, Callable[[], tuple[Standardization, Standardization]]] = {
     "broken_linear": lambda: (BrokenLinear(), Linear()),
     "quadratic": lambda: (Quadratic(), Linear()),
     "broken_linear_truth": lambda: (BrokenLinear(), Linear()),
+    "two_populations": lambda: (Linear(), Linear()),
 }
 
 # Data are drawn with a real x1 break (unequal slopes, break at the x1 mean).
@@ -52,6 +60,7 @@ BROKEN_TRUTH = {
     "x1_break_point": 0.0,
 }
 BROKEN_REPORT = ("M_B", "Om0", "x1_slope_low", "x1_slope_high", "x1_break_point")
+TWO_REPORT = ("M_B", "Om0", "x1_mu_fast", "x1_mu_slow", "x1_slope", "c_slope")
 DEFAULT_THEORIES = ["linear", "broken_linear", "quadratic"]
 
 
@@ -70,11 +79,22 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
         data = make_single_population(
             n_sn, seed=DATA_SEED, truth=truth, x1_shift=BrokenLinear()
         )
+    elif name == "two_populations":
+        truth, report_names = TWO_TRUTH, TWO_REPORT
+        data = make_two_populations(n_sn, seed=DATA_SEED)
     else:
         data = make_single_population(n_sn, seed=DATA_SEED)
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()}, slopes={"x1": x1, "c": c}
     )
+    if name == "two_populations":
+        theory = theory.replace(
+            populations=[
+                SNPopulation(p, distributions={"x1": Normal()})
+                for p in ("fast", "slow")
+            ],
+            order_by="x1",
+        )
     cosmology = FlatLambdaCDM()
 
     t0 = time.perf_counter()
@@ -125,6 +145,9 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
         for v in report_names
         if v in post and v in truth
     ]
+    if "fraction" in post:
+        fraction = float(post["fraction"].sel(population="fast").median())
+        est.append(f"fraction_fast={fraction:.3f} (truth {truth['fraction_fast']})")
     print(f"{name}: medians " + ", ".join(est), flush=True)
     print(f"{name}: peak_rss_gb={peak_rss_gb():.2f}", flush=True)
 

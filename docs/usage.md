@@ -119,7 +119,8 @@ The graph shows:
 - each sampled parameter with the type of its prior (`summary()` gives the prior values), and the arrows between variables;
 - a slope with a `TanAngle` prior as two nodes, the sampled angle and the slope computed from it;
 - the data and likelihood nodes inside PyMC's plates, labeled with their dimensions;
-- a box for each role: intrinsic SN, cosmology, and each observable's population and standardization.
+- a box for each role: intrinsic SN, cosmology, and each observable's population and standardization;
+- with several populations, a box for each population's own parameters and a "Populations" box for the fractions and the ordered means.
 
 It does not show the latent true values, which are marginalized out of the likelihood, or the distance modulus μ(z), which is computed inside it. Fixed values are not parameters, so they do not appear either:
 
@@ -172,6 +173,79 @@ broken_analyses = {
 
 You can also pass a whole new theory as `theory=`, but not together with `SNTheory` arguments. To remove an observable, build a new `SNTheory`. `SNTheory.replace()` works the same way on a theory alone.
 
+## Several populations
+
+A theory can hold several SN Ia populations. Each `SNPopulation` declares only what differs from the rest of the theory, and everything else is shared. Here "fast" and "slow" supernovae have their own x1 distributions, but share the color distribution and both slopes:
+
+```python
+from sazerac import SNPopulation
+
+two = SNTheory(
+    distributions={"c": populations.Normal()},
+    slopes={"x1": Linear(), "c": Linear()},
+    populations=[
+        SNPopulation("fast", distributions={"x1": populations.Normal()}),
+        SNPopulation("slow", distributions={"x1": populations.Normal()}),
+    ],
+    order_by="x1",
+)
+mixture = analysis.replace(theory=two, name="two_populations")
+print(mixture.summary())
+```
+
+- **Parameter names.** A shared parameter has no suffix (`x1_slope`). A population's own parameters end in its name (`x1_mu_fast`). A population name must therefore be a valid Python name; `outlier` and `contaminant` are reserved.
+- **Fractions.** The vector `fraction` holds the fraction of supernovae in each population. Its prior is `priors.Dirichlet(1.0)`, which favors no particular mix. Change it with `fractions=`.
+- **Magnitudes.** All populations have the same absolute magnitude `M_B` by default. To let one differ, give it a prior on its offset, such as `magnitude_offset=priors.Normal(0.0, 0.1)`. This adds the parameter `M_B_offset_fast`. At least one population must have no offset, because `M_B` describes it.
+- **Membership.** No supernova is assigned to a population. The likelihood of each one is summed over the populations, weighted by their fractions.
+
+To go back to one population, declare the shared x1 distribution and remove the populations. `order_by` is then ignored:
+
+```python
+one = mixture.replace(
+    distributions={"x1": populations.Normal()}, populations=(), name="one_population"
+)
+```
+
+### Keeping populations apart
+
+Two populations have the same form when they use the same distribution class for every observable. Nothing in such a model says which one is "fast" and which is "slow": swapping the labels, with all of their parameters, gives the same likelihood. Different slope classes do not prevent this, because `BrokenLinear` with two equal slopes is `Linear`. The sampler can then swap the labels between chains or in the middle of one, and `x1_mu_fast` becomes a blend of both populations with no useful meaning. Sazerac therefore does not build such a model until you say what keeps the populations apart. There are two ways.
+
+**`order_by="x1"` is the normal choice.** List the populations in ascending order of their mean x1, as in the example above. The means are then sampled so that `x1_mu_fast < x1_mu_slow` always holds. It works for any observable in which every population has its own distribution with a `Normal` prior on the mean. If your populations differ only in another property, such as a slope, give each its own x1 distribution as well or use the second way.
+
+The ordered means are sampled together as one vector, `x1_mu_ordered`, which also appears in the results. Each mean keeps the prior you declared, restricted to the ordered region.
+
+**`identified_by_priors=True` is for priors that already separate the populations.** Use it to repeat a published analysis that kept its populations apart this way:
+
+```python
+separated = SNTheory(
+    distributions={"c": populations.Normal()},
+    slopes={"x1": Linear(), "c": Linear()},
+    populations=[
+        SNPopulation(
+            "fast",
+            distributions={
+                "x1": populations.Normal(
+                    priors={"mu": priors.TruncatedNormal(-1.0, 0.5, -3.0, 0.0)}
+                )
+            },
+        ),
+        SNPopulation(
+            "slow",
+            distributions={
+                "x1": populations.Normal(
+                    priors={"mu": priors.TruncatedNormal(0.5, 0.5, -0.5, 2.0)}
+                )
+            },
+        ),
+    ],
+    identified_by_priors=True,
+)
+```
+
+Sazerac does not check that your priors are enough. If they overlap too much, the labels can still swap. Chains that settled on different labels disagree, so R-hat is high and Sazerac gives a convergence warning. If every chain swaps often, there may be no warning, and the two populations have nearly equal, blended posteriors.
+
+**Do not use either fit alone to decide whether there are two populations.** Priors that keep populations apart bias that test: they stop the two from merging, so they look distinct even when the data has only one population. An ordering has a weaker form of the same effect, because the difference between the means can never be zero or negative.
+
 ## Predictive draws
 
 Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
@@ -181,6 +255,8 @@ Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, mo
 Each SN's likelihood is marginalized over its latent true values. Linear standardizations and one `BrokenLinear` are integrated in closed form and are fast. `Quadratic` and other nonlinear standardizations are integrated numerically per SN, which costs more.
 
 Two `BrokenLinear` standardizations in one model (for example on both x1 and c) are comparatively slow. The second break is integrated numerically on both sides of the first, so one log-likelihood-and-gradient evaluation at 15,000 SNe takes about 1.35 s on an Apple M2 Pro. That is about 40 times a model with one `BrokenLinear` (33 ms) and about 55 times an all-linear one (25 ms). Sazerac emits a `sazerac.diagnostics.PerformanceWarning` when it builds such a model.
+
+The likelihood is evaluated once for each population, so the cost grows with their number. With several populations the warning names the slow ones.
 
 | Standardizations (x1, c) | logp + gradient, 15,000 SNe |
 |---|---|

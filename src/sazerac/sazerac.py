@@ -13,12 +13,17 @@ import graphviz
 import pymc as pm
 import xarray
 
-from sazerac.builder import build_model, parameter_groups, parameter_priors
+from sazerac.builder import (
+    build_model,
+    ordered_means,
+    parameter_groups,
+    parameter_priors,
+)
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.graph import model_graph, save_graph
 from sazerac.populations import Population
-from sazerac.priors import Prior
+from sazerac.priors import Dirichlet, Prior
 from sazerac.sndata import SNData
 from sazerac.sntheory import SNPopulation, SNTheory
 from sazerac.spec import model_to_spec
@@ -95,6 +100,9 @@ class Sazerac:
         absolute_magnitude: Prior | None = None,
         dispersion: Prior | None = None,
         populations: Sequence[SNPopulation] | None = None,
+        fractions: Dirichlet | None = None,
+        order_by: str | None = None,
+        identified_by_priors: bool | None = None,
     ) -> Sazerac:
         """Return a new, unsampled analysis with the given parts changed.
 
@@ -108,6 +116,9 @@ class Sazerac:
             "absolute_magnitude": absolute_magnitude,
             "dispersion": dispersion,
             "populations": populations,
+            "fractions": fractions,
+            "order_by": order_by,
+            "identified_by_priors": identified_by_priors,
         }
         theory_changes: dict[str, Any] = {
             k: v for k, v in arguments.items() if v is not None
@@ -191,6 +202,10 @@ class Sazerac:
             "parameters:",
             *(f"  {n.ljust(width)}  {p}" for n, p in priors.items()),
         ]
+        order = ordered_means(self.theory)
+        if order is not None:
+            vector, means = order
+            lines.append(f"  ordered: {' < '.join(means)} (sampled as {vector})")
         return "\n".join(lines)
 
     def __repr__(self) -> str:

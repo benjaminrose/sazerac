@@ -13,7 +13,7 @@ from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from astropy.cosmology import Planck18
 from astropy.table import Table
 from scipy import integrate, stats
-from synthetic import TRUTH, make_single_population
+from synthetic import TRUTH, make_single_population, measurement_covariance
 
 from sazerac import (
     Fixed,
@@ -23,7 +23,6 @@ from sazerac import (
     LambdaCDM,
     Sazerac,
     SNData,
-    SNPopulation,
     SNTheory,
     components,
     priors,
@@ -199,6 +198,41 @@ def test_marginal_logp_matches_scipy():
     np.testing.assert_allclose(got, linear_reference(data), rtol=0, atol=1e-8)
 
 
+def test_one_population_logp_is_unchanged():
+    # Reference values computed with the code at commit 0799c7f, the last one before
+    # mixtures were added, at the parameter values used here.
+    table = Table(
+        {
+            "z": [0.05, 0.3, 0.7, 1.1],
+            "m_B": [17.31, 21.68, 23.65, 25.32],
+            "x1": [-1.4, 0.3, 1.1, -0.2],
+            "c": [0.02, -0.08, -0.11, 0.13],
+        }
+    )
+    covariance = np.broadcast_to(measurement_covariance(), (4, 3, 3))
+    data = SNData(table, ["m_B", "x1", "c"], covariance)
+    quadratic = tripp().replace(slopes={"x1": Quadratic()})
+    # fmt: off
+    cases = (
+        (tripp(), free_values(), [
+            -3.2414087790183896, -1.0009929984591523,
+            -1.5167817679449098, 0.25075396351104273,
+        ]),
+        (broken_theory(None), broken_values(x1_break_point=0.2), [
+            -2.0773607076327716, -1.0428675069351039,
+            -2.577819574656654, 0.3148333946636377,
+        ]),
+        (quadratic, free_values(x1_curvature=0.05), [
+            -4.898958900919158, -0.9215927528044581,
+            -0.8181062723548309, 0.22523303726694555,
+        ]),
+    )
+    # fmt: on
+    for theory, values, expected in cases:
+        got = obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, values)
+        np.testing.assert_allclose(got, expected, rtol=1e-10)
+
+
 def test_linear_logp_matches_direct_double_integral():
     # Independent of the A diag(sigma^2) A^T formula: integrate the latents directly.
     data = make_single_population(3, seed=9)
@@ -304,16 +338,6 @@ def test_magnitude_only_theory():
     s = Sazerac(data, SNTheory(), FlatLambdaCDM())
     assert tuple(s.model.coords["observable"]) == ("m_B",)
     assert np.isfinite(s.model.compile_logp()(s.model.initial_point()))
-
-
-def test_multiple_populations_raise():
-    data = make_single_population(10, seed=0)
-    with pytest.raises(NotImplementedError, match="Multiple populations"):
-        Sazerac(
-            data,
-            SNTheory(distributions={"x1": Normal()}, populations=[SNPopulation("a")]),
-            FlatLambdaCDM(),
-        )
 
 
 def test_colliding_parameter_names_raise():

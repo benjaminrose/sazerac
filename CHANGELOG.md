@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Several SN Ia populations in one model: each SN's likelihood is summed over the populations, weighted by their `fraction` (`SNTheory(fractions=)`, default `priors.Dirichlet(1.0)`). `order_by="x1"` keeps populations of the same form apart by the order of their means; `identified_by_priors=True` leaves that to your priors; building fails if neither is given (usage guide, "Keeping populations apart"). `SNPopulation(magnitude_offset=)` lets a population differ in absolute magnitude.
+- `priors.TruncatedNormal`, `priors.Dirichlet` and `priors.ordered_normal`; `builder.component_logps`, `component_names` and `ordered_means`; `Population.location`, which names the mean parameter.
+- The model graph boxes each population's own parameters, and the fractions with the ordered means; `graph_layout` also places array nodes that have a group.
+- `benchmarks/single_population.py --theory two_populations`.
 - `FlatwCDM` (samples `Om0`, `w0`), `Flatw0waCDM` (`Om0`, `w0`, `wa`) and curved `LambdaCDM` (`Om0`, `Ok0`), with default `w0`, `wa` and `Ok0` priors that follow DES-SN5YR. A cosmology that is impossible for the data (no Big Bang, or a supernova at or beyond the antipode) has zero likelihood.
 - Usage guide and README examples fit all five cosmologies, and slow tests recover the true parameters with each new one.
 - `Sazerac.replace()` and `SNTheory.replace()` build a variant with only the named parts changed; the original is unchanged.
@@ -35,6 +39,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Population names must be valid Python identifiers and not `outlier` or `contaminant`. Theory specs have the new keys `fractions`, `order_by` and `identified_by_priors`, and population specs `magnitude_offset`.
 - `Sazerac` inputs (`data`, `theory`, `cosmology`, `name`) and `model` are read-only. Reassigning one used to leave the model unchanged while `summary()` and the spec saved with results described the new input; build a new `Sazerac` instead (usage guide, "Building a variant of an analysis").
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.
 - `uv.lock` updates: astropy 8.0.3, scipy 1.18.1, click 8.5.1, pytest 9.2.0, pytest-xdist 3.9.0.
