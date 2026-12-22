@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import warnings
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +17,12 @@ from sazerac.builder import build_model, parameter_groups, parameter_priors
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.graph import model_graph, save_graph
+from sazerac.populations import Population
+from sazerac.priors import Prior
 from sazerac.sndata import SNData
-from sazerac.sntheory import SNTheory
+from sazerac.sntheory import SNPopulation, SNTheory
 from sazerac.spec import model_to_spec
+from sazerac.standardizations import Standardization
 
 __all__ = ["Sazerac"]
 
@@ -85,13 +89,29 @@ class Sazerac:
         theory: SNTheory | None = None,
         cosmology: Cosmology | None = None,
         name: str | None = None,
-        **theory_changes: Any,
+        magnitude: str | None = None,
+        distributions: Mapping[str, Population] | None = None,
+        slopes: Mapping[str, Standardization] | None = None,
+        absolute_magnitude: Prior | None = None,
+        dispersion: Prior | None = None,
+        populations: Sequence[SNPopulation] | None = None,
     ) -> Sazerac:
         """Return a new, unsampled analysis with the given parts changed.
 
-        Other keywords go to ``SNTheory.replace`` and cannot be combined with
-        ``theory``.
+        ``None`` means unchanged. The arguments from ``magnitude`` on go to
+        ``SNTheory.replace`` and cannot be combined with ``theory``.
         """
+        arguments = {
+            "magnitude": magnitude,
+            "distributions": distributions,
+            "slopes": slopes,
+            "absolute_magnitude": absolute_magnitude,
+            "dispersion": dispersion,
+            "populations": populations,
+        }
+        theory_changes: dict[str, Any] = {
+            k: v for k, v in arguments.items() if v is not None
+        }
         if theory is not None and theory_changes:
             raise TypeError(
                 f"give either theory or {sorted(theory_changes)} to replace(), not both"

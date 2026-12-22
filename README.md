@@ -26,7 +26,17 @@ A typical analysis fits several cosmologies to the same supernovae with the same
 
 ```python
 from astropy.cosmology import Planck18
-from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNData, SNTheory, populations
+from sazerac import (
+    Fixed,
+    FlatLambdaCDM,
+    Flatw0waCDM,
+    FlatwCDM,
+    LambdaCDM,
+    Sazerac,
+    SNData,
+    SNTheory,
+    populations,
+)
 from sazerac.standardizations import Linear
 
 data = SNData.from_table(
@@ -38,7 +48,13 @@ theory = SNTheory(
     distributions={"x1": populations.Normal(), "c": populations.Normal()},
     slopes={"x1": Linear(), "c": Linear()},
 )
-cosmologies = {"flat_lcdm": FlatLambdaCDM(), "planck18": Fixed(Planck18)}
+cosmologies = {
+    "flat_lcdm": FlatLambdaCDM(),
+    "flat_wcdm": FlatwCDM(),
+    "flat_w0wacdm": Flatw0waCDM(),
+    "lcdm": LambdaCDM(),  # with curvature
+    "planck18": Fixed(Planck18),
+}
 
 results = {
     name: Sazerac(data, theory, cosmology, name=name).sample()
@@ -46,7 +62,7 @@ results = {
 }
 ```
 
-`FlatLambdaCDM` and `Fixed` are available now; ΛCDM with curvature, wCDM and w0waCDM are planned. The [usage guide](https://sazerac.readthedocs.io/en/latest/usage.html) covers comparing the results, checking the model and changing the SN theory.
+The default priors are wide, and supernovae alone constrain `w0` and `wa` only weakly. The [usage guide](https://sazerac.readthedocs.io/en/latest/usage.html) covers the priors, comparing the results, checking the model and changing the SN theory.
 
 ## Development
 

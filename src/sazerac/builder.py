@@ -602,7 +602,13 @@ def build_model(
                     kinks = tuple(std.kinks(**p))
                     lats.append(Latent(mean, sigma, shift, magnitude, kinks))
             o = pt.concatenate([value[:, None], others], axis=1)
-            return marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
+            # An offset of +inf marks an impossible universe: zero likelihood. The
+            # marginal gets a finite stand-in, so no NaN reaches the gradient. Any
+            # other non-finite offset is an error in the cosmology and stays visible.
+            impossible = pt.eq(off, np.inf)
+            off = pt.switch(impossible, 0.0, off)
+            per_sn = marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
+            return pt.switch(impossible, -np.inf, per_sn)
 
         def random(
             *args: np.ndarray,

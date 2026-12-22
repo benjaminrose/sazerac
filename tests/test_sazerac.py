@@ -1,5 +1,6 @@
 """Tests for the model builder, marginal likelihood, diagnostics and Sazerac."""
 
+import inspect
 import json
 from collections.abc import Mapping
 
@@ -17,6 +18,9 @@ from synthetic import TRUTH, make_single_population
 from sazerac import (
     Fixed,
     FlatLambdaCDM,
+    Flatw0waCDM,
+    FlatwCDM,
+    LambdaCDM,
     Sazerac,
     SNData,
     SNPopulation,
@@ -348,6 +352,69 @@ def test_cosmology_parameter_colliding_with_global_raises():
     assert "Om0" in parameter_priors(tripp(), cosmo)
 
 
+@pytest.mark.parametrize(
+    "x1_slope, slope_values",
+    [
+        (Linear(), {"x1_slope_angle": np.arctan(TRUTH["x1_slope"])}),
+        (
+            BrokenLinear(break_point=0.0),
+            {
+                "x1_slope_low_angle": np.arctan(S_LO),
+                "x1_slope_high_angle": np.arctan(S_HI),
+            },
+        ),
+        (
+            Quadratic(),
+            {"x1_slope_angle": np.arctan(TRUTH["x1_slope"]), "x1_curvature": 0.05},
+        ),
+    ],
+    ids=["linear", "broken", "quadratic"],
+)
+def test_impossible_universe_has_zero_likelihood(x1_slope, slope_values):
+    base = make_single_population(5, seed=0)
+    table = base.table.copy()
+    table["z"][0] = 2.5
+    data = SNData(table, ["m_B", "x1", "c"], base.covariance)
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": x1_slope, "c": Linear()},
+    )
+    model = Sazerac(data, theory, LambdaCDM()).model
+    values = free_values()
+    del values["x1_slope_angle"]
+    values |= slope_values
+
+    # E^2 is about -7 at z = 2.5, which rules the universe out for every SN.
+    impossible = values | {"Om0": 0.1, "Ok0": -1.1}
+    assert np.all(np.isneginf(obs_logp(model, impossible)))
+    gradient = model.compile_dlogp()
+    assert np.all(np.isfinite(gradient(to_point(model, impossible))))
+
+    # Finite when flat and just inside the possible region at the same Om0.
+    for possible in ({"Om0": 0.3, "Ok0": 0.0}, {"Om0": 0.1, "Ok0": -0.43}):
+        assert np.all(np.isfinite(obs_logp(model, values | possible)))
+        assert np.all(np.isfinite(gradient(to_point(model, values | possible))))
+
+
+def test_nan_distances_are_not_treated_as_impossible():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class NaNDistances(FlatLambdaCDM):
+            """A broken cosmology whose distance moduli are all NaN."""
+
+            def distmod(
+                self, z: np.ndarray, **params: pt.TensorVariable
+            ) -> pt.TensorVariable:
+                return super().distmod(z, **params) * np.nan
+
+        data = make_single_population(5, seed=0)
+        model = Sazerac(data, tripp(), NaNDistances()).model
+        assert np.all(np.isnan(obs_logp(model, free_values())))
+    finally:
+        components._restore_registry(snapshot)
+
+
 def test_summary_lists_parameters_and_cosmology():
     text = Sazerac(
         make_single_population(5, seed=0), tripp(), FlatLambdaCDM()
@@ -411,8 +478,57 @@ def test_replace_theory_argument_rebuilds_the_model():
 
 def test_replace_rejects_theory_with_theory_arguments():
     a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
-    with pytest.raises(TypeError, match="theory"):
-        a.replace(theory=tripp(), slopes={"x1": Linear()})
+    message = r"^give either theory or \['slopes'\] to replace\(\), not both$"
+    with pytest.raises(TypeError, match=message):
+        a.replace(theory=tripp(), slopes={"x1": Linear()}, magnitude=None)
+
+
+def test_replace_treats_none_theory_arguments_as_unchanged():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    theory = tripp()
+    assert a.replace(theory=theory, slopes=None).theory is theory
+
+
+def test_replace_rejects_theory_with_empty_populations():
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    message = r"^give either theory or \['populations'\] to replace\(\), not both$"
+    with pytest.raises(TypeError, match=message):
+        a.replace(theory=tripp(), populations=())
+
+
+@pytest.mark.parametrize("with_theory", [False, True])
+def test_replace_names_a_misspelled_keyword(with_theory):
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    kwargs = {"theory": tripp()} if with_theory else {}
+    # Python 3.13 and newer append a suggestion.
+    message = (
+        r"^Sazerac\.replace\(\) got an unexpected keyword argument 'cosmolgy'"
+        r"(\. Did you mean 'cosmology'\?)?$"
+    )
+    with pytest.raises(TypeError, match=message):
+        a.replace(cosmolgy=FlatLambdaCDM(), **kwargs)
+
+
+def test_replace_methods_cover_every_theory_option(monkeypatch):
+    options = set(inspect.signature(SNTheory).parameters)
+    theory_params = dict(inspect.signature(SNTheory.replace).parameters)
+    own_params = dict(inspect.signature(Sazerac.replace).parameters)
+    theory_params.pop("self")
+    assert set(theory_params) == options
+    # Parameters compare equal when name, kind, default and type hint match.
+    assert {k: own_params.get(k) for k in options} == theory_params
+
+    a = Sazerac(make_single_population(10, 1), tripp(), FlatLambdaCDM())
+    passed = {}
+
+    def record(self, **changes):
+        passed.update(changes)
+        return self
+
+    monkeypatch.setattr(SNTheory, "replace", record)
+    values = {name: object() for name in options}
+    a.replace(**values)
+    assert passed == values
 
 
 def _idata(posterior: dict[str, np.ndarray], diverging: np.ndarray):
@@ -495,6 +611,35 @@ def test_recovers_truth():
     assert "obs" in idata.log_likelihood
     theory, cosmo = model_from_spec(json.loads(idata.attrs["sazerac_spec"]))
     assert model_to_spec(theory, cosmo) == model_to_spec(tripp(), FlatLambdaCDM())
+
+
+# Flatw0waCDM: data seed 2 puts the truth near the 1% tail of an independent grid
+# posterior (inside its 99.7% interval), where default sampling diverged and missed it.
+# Seed 0 is the first seed; the nine seeds other than 2 show no bias.
+# target_accept=0.95 is for the long w0-wa tail.
+@pytest.mark.filterwarnings("ignore::sazerac.diagnostics.ConvergenceWarning")
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("cosmology", "extra", "data_seed", "sampler"),
+    [
+        (FlatwCDM(), {"w0": -1.0}, 2, {}),
+        (Flatw0waCDM(), {"w0": -1.0, "wa": 0.0}, 0, {"target_accept": 0.95}),
+        (LambdaCDM(), {"Ok0": 0.0}, 2, {}),
+    ],
+    ids=["FlatwCDM", "Flatw0waCDM", "LambdaCDM"],
+)
+def test_recovers_flat_lcdm_truth_with_extended_cosmologies(
+    cosmology, extra, data_seed, sampler
+):
+    s = Sazerac(make_single_population(500, seed=data_seed), tripp(), cosmology)
+    idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3, **sampler)
+    truth = {**TRUTH, **extra}
+    assert set(truth) == set(parameter_priors(s.theory, cosmology))
+    # The cosmology posteriors are skewed, so use a central interval, not the sd.
+    for k, v in truth.items():
+        low, high = np.quantile(idata.posterior[k].values, [0.0015, 0.9985])
+        assert low < v < high, f"{k}: {v} is outside ({low}, {high})"
+    assert check_convergence(idata).max_rhat < 1.05
 
 
 def test_synthetic_generator_shapes():

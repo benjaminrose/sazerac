@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `FlatwCDM` (samples `Om0`, `w0`), `Flatw0waCDM` (`Om0`, `w0`, `wa`) and curved `LambdaCDM` (`Om0`, `Ok0`), with default `w0`, `wa` and `Ok0` priors that follow DES-SN5YR. A cosmology that is impossible for the data (no Big Bang, or a supernova at or beyond the antipode) has zero likelihood.
+- Usage guide and README examples fit all five cosmologies, and slow tests recover the true parameters with each new one.
 - `Sazerac.replace()` and `SNTheory.replace()` build a variant with only the named parts changed; the original is unchanged.
 - `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph. Do not pair the draws with the observed x1 or c. `pm.set_data({"observations": ...})` now changes x1 and c in the likelihood (before, it had no effect) but not m_B or the covariances; to change data, build a new `Sazerac`.
 - Design revision 4 and plan 3: `replace()` for variants, and flat wCDM, flat w0waCDM and curved ΛCDM ahead of mixtures.
@@ -44,4 +46,4 @@ All notable changes to this project are documented here. The format follows
 
 ### Removed
 
-- The old `LambdaCDM`, `wCDM` and `w0waCDM` cosmology wrappers, until design step 3c.
+- The old `LambdaCDM`, `wCDM` and `w0waCDM` cosmology wrappers, replaced by the sampled `LambdaCDM`, `FlatwCDM` and `Flatw0waCDM`.

@@ -175,7 +175,7 @@ Names in this example are illustrative; final names are the builder's call withi
 - `Flatw0waCDM` does not impose w0 + wa < 0, so with wide priors it includes models whose dark energy dominates at early times. This matters when combining with CMB or BAO data; the external-constraint work in step 7 revisits it.
 - Curvature enters through the transverse comoving distance (sinh for Ωk > 0, sin for Ωk < 0), with a series near Ωk = 0 so that the value and gradient are smooth through the flat case.
 - Some (Ωm, Ωk) pairs have no Big Bang: E² reaches zero or below within the redshift range of the data. Those points, and points beyond the antipode of a closed universe, have zero likelihood.
-- No step of the distance integral is wider than 0.25 in redshift. Today a step spans the whole gap between neighboring SNe; with a sparse sample and extreme w0, wa that gives errors up to 0.02 mag (8e-7 mag with the limit).
+- No step of the distance integral is wider than 0.25 in redshift. Without the limit a step would span the whole gap between neighboring SNe; with a sparse sample and extreme w0, wa that gives errors up to 0.02 mag (with the limit, about 1e-5 mag over the default prior ranges for the flat models, and for `LambdaCDM` away from the no-Big-Bang boundary). Very close to that boundary the `LambdaCDM` error grows, mainly at the highest-redshift SN of a small sample: at 0.01 in Ωk from the boundary it is typically below 0.002 mag, it grows closer in, and it can reach several magnitudes where an SN also lies almost at the antipode. The cause is a small integral error magnified without limit near the antipode, so there is no fixed bound. With hundreds of SNe the affected region is much smaller.
 
 ### 5.4 Systematics
 
