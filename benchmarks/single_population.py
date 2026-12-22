@@ -3,8 +3,9 @@
 The default theories have one population and are fitted to data drawn with linear
 truth, so the BrokenLinear break and slopes are weakly identified; its sampling time
 reflects that misspecification and is not representative of a correctly specified fit.
-The `broken_linear_truth` theory (not in the default set) draws data with a real break instead, and `two_populations`
-(also not in the default set) fits a mixture to data drawn from two populations.
+The `broken_linear_truth` theory (not in the default set) draws data with a real break
+instead, and `two_populations` (also not in the default set) fits a mixture to data
+drawn from two populations.
 """
 
 import argparse
