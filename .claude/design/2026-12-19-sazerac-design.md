@@ -274,7 +274,7 @@ Selection is a component per survey, because real selection is more than a magni
 
 **Purpose.** The simplest way for a user to confirm that a spec builds the model they expect. The graph therefore shows the model that is sampled, not a hand-drawn picture of the intended one.
 
-**What it shows.** Nodes and edges come from PyMC's own graph of `Sazerac.model` (`pymc.model_graph`), so every sampled parameter, deterministic, data node and the likelihood node appear exactly as built, with their priors, dims and the `sn` plate. Sazerac adds labeled boxes that group nodes by role, using the builder's record of which component created each parameter:
+**What it shows.** Nodes and edges come from PyMC's own graph of `Sazerac.model` (`pymc.model_graph`), so every sampled parameter, deterministic, data node and the likelihood node appear exactly as built, with their prior families, dims and the `sn` plate; the prior values are in `summary()`. Sazerac adds labeled boxes that group nodes by role, using the builder's record of which component created each parameter:
 
 - Cosmology (`Om0`, and later w0, wa and the like).
 - Intrinsic SN (`M_B`, `sigma_int`).
@@ -283,7 +283,7 @@ Selection is a component per survey, because real selection is more than a magni
 
 Later build steps add their own boxes: one per population and the non-Ia component (step 4), environment terms (step 5), selection and systematics nuisances (step 6). Each such step adds a test that its parameters land in the right box.
 
-**Interface.** `Sazerac.graph(**kwargs)` returns a `graphviz.Digraph`, which displays inline in Jupyter; keyword arguments pass through to PyMC (for example `var_names`). `Sazerac.save_graph(path)` chooses the format from the extension. `.dot` needs only the Python package; `.svg`, `.pdf` and `.png` need the Graphviz `dot` program, and a missing `dot` raises an error that names how to install it. Building the graph never samples.
+**Interface.** `Sazerac.graph(**kwargs)` returns a `graphviz.Digraph`, which displays inline in Jupyter; its keyword arguments are `var_names` and `graph_attr`. `Sazerac.save_graph(path)` chooses the format from the extension. `.dot` needs only the Python package; `.svg`, `.pdf` and `.png` need the Graphviz `dot` program, and a missing `dot` raises an error that names how to install it. Building the graph never samples.
 
 **What the graph cannot show.** Latent true values (x1, c) and μ(z) are not nodes, because the builder marginalizes the latents inside the likelihood (§6). The documentation says so and points to `summary()` for the full declaration.
 

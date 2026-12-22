@@ -14,6 +14,13 @@
    :members:
 ```
 
+## sazerac.graph
+
+```{eval-rst}
+.. automodule:: sazerac.graph
+   :members:
+```
+
 ## sazerac.quadrature
 
 ```{eval-rst}

@@ -32,6 +32,7 @@ __all__ = [
     "build_model",
     "check_observables",
     "marginal_logp",
+    "parameter_groups",
     "parameter_priors",
 ]
 
@@ -88,15 +89,17 @@ def _components(
     return out
 
 
-def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]:
-    """Return every model parameter name with its prior, in creation order.
-
-    Raises ``ValueError`` when two components would create the same parameter name.
-    """
+def _parameters(
+    theory: SNTheory, cosmology: Cosmology
+) -> tuple[dict[str, Prior], dict[str, str]]:
+    """Return every parameter's prior and group label, rejecting repeated names."""
     out: dict[str, Prior] = {}
     owners: dict[str, str] = {}
+    groups: dict[str, str] = {}
 
-    def add(priors: Mapping[str, Prior], owner: str, prefix: str = "") -> None:
+    def add(
+        priors: Mapping[str, Prior], owner: str, group: str, prefix: str = ""
+    ) -> None:
         for p, prior in priors.items():
             key = f"{prefix}{p}"
             if key in out:
@@ -106,23 +109,43 @@ def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]
                 )
             out[key] = prior
             owners[key] = owner
+            groups[key] = group
 
-    add({"M_B": theory.absolute_magnitude}, "the absolute magnitude")
-    add({"sigma_int": theory.dispersion}, "the intrinsic dispersion")
-    add(cosmology.resolved_priors(), f"cosmology {type(cosmology).__name__}")
+    intrinsic = "Intrinsic SN"
+    add({"M_B": theory.absolute_magnitude}, "the absolute magnitude", intrinsic)
+    add({"sigma_int": theory.dispersion}, "the intrinsic dispersion", intrinsic)
+    name = type(cosmology).__name__
+    add(cosmology.resolved_priors(), f"cosmology {name}", f"Cosmology: {name}")
     for obs, (pop, std) in _components(theory).items():
+        name = type(pop).__name__
         add(
             pop.resolved_priors(),
-            f"population {type(pop).__name__} on {obs!r}",
+            f"population {name} on {obs!r}",
+            f"{obs} population: {name}",
             f"{obs}_",
         )
         if std is not None:
+            name = type(std).__name__
             add(
                 std.resolved_priors(),
-                f"standardization {type(std).__name__} on {obs!r}",
+                f"standardization {name} on {obs!r}",
+                f"{obs} standardization: {name}",
                 f"{obs}_",
             )
-    return out
+    return out, groups
+
+
+def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]:
+    """Return every model parameter name with its prior, in creation order.
+
+    Raises ``ValueError`` when two components would create the same parameter name.
+    """
+    return _parameters(theory, cosmology)[0]
+
+
+def parameter_groups(theory: SNTheory, cosmology: Cosmology) -> dict[str, str]:
+    """Return every model parameter name with its role label, in creation order."""
+    return _parameters(theory, cosmology)[1]
 
 
 def _unit(d: int, k: int) -> np.ndarray:

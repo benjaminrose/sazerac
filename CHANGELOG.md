@@ -7,8 +7,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph.
-- Design revision 3: model graph output (`graph()`, `save_graph()`) planned for v1 as build step 3b.
+- `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph. Do not pair the draws with the observed x1 or c. `pm.set_data({"observations": ...})` now changes x1 and c in the likelihood (before, it had no effect) but not m_B or the covariances; to change data, build a new `Sazerac`.
+- `Sazerac.graph()` (`sazerac.graph`): a `graphviz.Digraph` of the sampled model with parameters boxed by role (`builder.parameter_groups`). `graphviz>=0.21` is now a dependency; rendering also needs the Graphviz `dot` program.
+- `Sazerac.save_graph()` and `sazerac.graph.save_graph()`: write the model graph as `.dot`, `.gv`, `.svg`, `.pdf` or `.png` (`GRAPH_FORMATS`); CI installs Graphviz, and the usage guide has a "Checking the model graph" section.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
 - README rewritten as user-facing documentation.
 - Packaging metadata (license, classifiers, URLs, `py.typed`, `jax` extra), `CITATION.cff` and this changelog.
