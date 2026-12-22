@@ -1,0 +1,181 @@
+"""Tests for parameter groups and the model graph drawn with role boxes."""
+
+import re
+
+import pymc as pm
+from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
+from synthetic import make_single_population
+from test_sazerac import broken_theory, tripp
+
+from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNTheory, components, priors
+from sazerac.builder import parameter_groups
+from sazerac.graph import graph_layout, model_graph
+from sazerac.populations import GaussianForm, Normal, Population
+from sazerac.standardizations import Linear
+
+DATA_BOX = "cluster_Data and likelihood"
+
+
+def analysis(theory=None, cosmology=None) -> Sazerac:
+    return Sazerac(
+        make_single_population(20, 1),
+        theory or tripp(),
+        cosmology or FlatLambdaCDM(),
+    )
+
+
+def node_boxes(source: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Return each node statement of DOT source with its enclosing subgraphs."""
+    out, stack = [], []
+    for line in source.splitlines():
+        if opened := re.match(r'\t*subgraph (?:"([^"]*)"|(\S+)) \{$', line):
+            stack.append(opened[1] or opened[2])
+        elif re.match(r"\t+\}$", line):
+            stack.pop()
+        elif node := re.match(r"\t+(\w+) \[label=", line):
+            if node[1] != "graph":
+                out.append((node[1], tuple(stack)))
+    return out
+
+
+def node_statements(source: str) -> list[tuple[str, str]]:
+    """Return each node with all of its attributes (label, shape, style)."""
+    found = re.findall(r"^\t+(\w+) \[(label=.*?)\]$", source, re.M | re.S)
+    return sorted((name, attrs) for name, attrs in found if name != "graph")
+
+
+def edge_statements(source: str) -> list[tuple[str, str]]:
+    return sorted(re.findall(r"^\t+(\w+) -> (\w+)$", source, re.M))
+
+
+def test_parameter_groups_tripp():
+    groups = parameter_groups(tripp(), FlatLambdaCDM())
+    assert list(groups.items()) == [
+        ("M_B", "Intrinsic SN"),
+        ("sigma_int", "Intrinsic SN"),
+        ("Om0", "Cosmology: FlatLambdaCDM"),
+        ("x1_mu", "x1 population: Normal"),
+        ("x1_sigma", "x1 population: Normal"),
+        ("x1_slope", "x1 standardization: Linear"),
+        ("c_mu", "c population: Normal"),
+        ("c_sigma", "c population: Normal"),
+        ("c_slope", "c standardization: Linear"),
+    ]
+
+
+def test_layout_puts_angles_with_slopes():
+    s = analysis(broken_theory(None))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    assert layout["x1 standardization: BrokenLinear"] == [
+        "x1_slope_low_angle",
+        "x1_slope_low",
+        "x1_slope_high_angle",
+        "x1_slope_high",
+        "x1_break_point",
+    ]  # order as created in the model
+    assert list(layout) == [
+        "Intrinsic SN",
+        "Cosmology: FlatLambdaCDM",
+        "x1 population: Normal",
+        "x1 standardization: BrokenLinear",
+        "c population: Normal",
+        "c standardization: Linear",
+    ]
+
+
+def test_layout_collects_ungrouped_scalars_and_skips_arrays():
+    with pm.Model() as model:
+        pm.Normal("a")
+        pm.Normal("b_angle")
+        pm.Normal("v", shape=3)
+    assert graph_layout(model, {}) == {"Other": ["a", "b_angle"]}
+    assert graph_layout(model, {"b": "B"}) == {"Other": ["a"], "B": ["b_angle"]}
+
+
+def test_fixed_break_has_no_break_node():
+    s = analysis(broken_theory(0.0))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    assert "x1_break_point" not in sum(layout.values(), [])
+    assert "Other" not in layout
+
+
+def test_fixed_cosmology_has_no_cosmology_box():
+    s = analysis(cosmology=Fixed(AstropyFlatLambdaCDM(H0=70, Om0=0.3)))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    assert not any(k.startswith("Cosmology") for k in layout)
+    assert "cluster_Cosmology" not in s.graph().source
+
+
+def test_user_component_grouped_by_role():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class GraphCentered(Population):
+            params = {"center": priors.Normal(0, 5), "width": priors.HalfNormal(1)}
+
+            def form(self, **params):
+                return GaussianForm(params["center"], params["width"])
+
+            def draw(self, rng, size, **params):
+                return rng.normal(params["center"], params["width"], size)
+
+        theory = SNTheory(
+            distributions={"x1": GraphCentered(), "c": Normal()},
+            slopes={"x1": Linear(), "c": Linear()},
+        )
+        groups = parameter_groups(theory, FlatLambdaCDM())
+        assert groups["x1_center"] == "x1 population: GraphCentered"
+        assert groups["x1_width"] == "x1 population: GraphCentered"
+    finally:
+        components._restore_registry(snapshot)
+
+
+def test_graph_boxes_every_node_once_by_role():
+    boxes = node_boxes(analysis().graph().source)
+    expected = {
+        name: (f"cluster_{label}",)
+        for name, label in parameter_groups(tripp(), FlatLambdaCDM()).items()
+    }
+    expected["x1_slope_angle"] = expected["x1_slope"]
+    expected["c_slope_angle"] = expected["c_slope"]
+    expected["observations"] = (DATA_BOX, "clustersn (20) x observable (3)")
+    expected["obs"] = (DATA_BOX, "clustersn (20)")
+    assert sorted(boxes) == sorted(expected.items())
+
+
+def test_graph_box_labels():
+    source = analysis().graph().source
+    for label in ["Intrinsic SN", "x1 population: Normal", "Data and likelihood"]:
+        assert re.search(rf'label="?{label}"?[ \]\n]', source)
+
+
+def assert_matches_pymc(s: Sazerac) -> None:
+    ours, theirs = s.graph().source, pm.model_to_graphviz(s.model).source
+    assert node_statements(ours) == node_statements(theirs)
+    assert edge_statements(ours) == edge_statements(theirs)
+    assert [n for n, _ in node_statements(ours)] == sorted(s.model.named_vars)
+    assert ("observations", "obs") in edge_statements(ours)
+
+
+def test_graph_matches_pymc_tripp():
+    assert_matches_pymc(analysis())
+
+
+def test_graph_matches_pymc_broken_linear():
+    assert_matches_pymc(analysis(broken_theory(None)))
+
+
+def test_var_names_keeps_only_those_nodes_and_boxes():
+    s = analysis()
+    source = s.graph(var_names=["x1_slope"]).source
+    box = ("cluster_x1 standardization: Linear",)
+    assert sorted(node_boxes(source)) == [("x1_slope", box), ("x1_slope_angle", box)]
+    assert edge_statements(source) == [("x1_slope_angle", "x1_slope")]
+    assert source.count("subgraph") == 1
+
+
+def test_model_graph_passes_graph_attr():
+    s = analysis()
+    groups = parameter_groups(s.theory, s.cosmology)
+    graph = model_graph(s.model, groups, graph_attr={"rankdir": "LR"})
+    assert graph.graph_attr == {"rankdir": "LR"}

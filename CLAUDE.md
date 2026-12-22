@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables). The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
+Sazerac is an early-stage Python package for Bayesian Type Ia supernova cosmology, built on PyMC (inference) and AstroPy (cosmology, tables), with `graphviz` for model graphs. The package was previously called UNITY/SCOPE; those names no longer appear in code or docs. The import name and main class are `sazerac` / `Sazerac`.
 
 The approved design is `.claude/design/2026-12-19-sazerac-design.md` (revision 3 adds the model graph, §5.10, as build step 3b); its §10 build order is the roadmap, and each step's implementation plan lives in `.claude/plans/`. New future-work requests and deferred items go in GitHub issues (benjaminrose/sazerac), not in planning files.
 
@@ -44,6 +44,8 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 - `priors.py`: frozen, validated prior declarations (`Normal`, `HalfNormal`, `HalfCauchy`, `Uniform`, `TanAngle`) that build PyMC variables via `to_pymc(name, dims)` inside a `pm.Model`; `to_spec()`/`from_spec()` round-trip them as JSON-safe dicts. `TanAngle` makes `name_angle ~ Uniform` and a `tan` Deterministic.
 - `components.py`: `Component` base class. A subclass declares `kind` (via abstract bases `Population`, `Standardization`, `Cosmology`), default `params` priors that instances override (`priors=`), and optional `settings()` (non-prior constructor arguments, listed in `settings_keys`). Concrete subclasses register under `(kind, name)` on class creation (name is the class name or `name=` keyword; `abstract=True` skips registration; a different class under an existing key raises `ValueError`). `to_spec()` writes `{"type", "priors", **settings}`; `components.from_spec(kind, spec)` rebuilds it, and a `type` like `"pkg.mod:Cls"` is an import path (used for user components outside `sazerac`).
 - `populations.py`: `Population` (`form` gives a `GaussianForm`, `draw`) and `Normal`. `standardizations.py`: `Standardization` with `magnitude_shift` and `marginal_form`; `Linear` and `BrokenLinear` return a closed-form `LinearShift`/`BrokenLinearShift`, `Quadratic` returns `None` (the builder integrates it by quadrature). `kinks(**params)` lists true values where the shift is not smooth (default `()`, `BrokenLinear` gives its break). `magnitude_shift` uses only operators and `abs`, so it works on NumPy and PyTensor inputs.
+
+`Sazerac.graph()` calls `graph.model_graph(model, builder.parameter_groups(theory, cosmology))` (`graph.py`), which takes nodes, edges and plates from PyMC's `ModelGraph`, puts scalar nodes in one box per role (`graph_layout`; `<name>_angle` joins `<name>`, unknown ones go to `"Other"`) and PyMC's dimensioned plates in a "Data and likelihood" box. Building it never samples; rendering needs the Graphviz `dot` program.
 
 `builder.build_model(data, theory, cosmology)` (`builder.py`), called by `Sazerac.__init__`; it first calls `check_observables` (missing observable raises `ValueError` listing the available ones):
 

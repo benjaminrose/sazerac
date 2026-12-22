@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `obs` can be drawn from (`pm.draw`, prior and posterior predictive sampling) as the marginal of m_B, and `observations` is an input of `obs`, so PyMC can build the model graph.
+- `Sazerac.graph()` (`sazerac.graph`): a `graphviz.Digraph` of the sampled model with parameters boxed by role (`builder.parameter_groups`). `graphviz>=0.21` is now a dependency; rendering also needs the Graphviz `dot` program.
 - Design revision 3: model graph output (`graph()`, `save_graph()`) planned for v1 as build step 3b.
 - Tooling: ruff, mypy and pytest configuration, `make check`, and API docs.
 - README rewritten as user-facing documentation.
