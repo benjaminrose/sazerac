@@ -20,6 +20,34 @@ cd sazerac
 uv sync --extra dev
 ```
 
+## Example
+
+A typical analysis fits several cosmologies to the same supernovae with the same SN theory:
+
+```python
+from astropy.cosmology import Planck18
+from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNData, SNTheory, populations
+from sazerac.standardizations import Linear
+
+data = SNData.from_table(
+    "supernovae.csv",
+    observables=["m_B", "x1", "c"],
+    errors={"m_B": "m_B_err", "x1": "x1_err", "c": "c_err"},
+)
+theory = SNTheory(
+    distributions={"x1": populations.Normal(), "c": populations.Normal()},
+    slopes={"x1": Linear(), "c": Linear()},
+)
+cosmologies = {"flat_lcdm": FlatLambdaCDM(), "planck18": Fixed(Planck18)}
+
+results = {
+    name: Sazerac(data, theory, cosmology, name=name).sample()
+    for name, cosmology in cosmologies.items()
+}
+```
+
+`FlatLambdaCDM` and `Fixed` are available now; ΛCDM with curvature, wCDM and w0waCDM are planned. The [usage guide](https://sazerac.readthedocs.io/en/latest/usage.html) covers comparing the results, checking the model and changing the SN theory.
+
 ## Development
 
 Run the spelling check, format check, lint, type check, tests and docs build with:

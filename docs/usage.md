@@ -2,12 +2,13 @@
 
 Sazerac is pre-alpha. The usage guide and CLI reference arrive with the loaders, spec files and CLI (design build step 8).
 
-## Checking the model graph
+## Fitting several cosmologies
 
-You can draw a model before sampling it. This example uses three made-up supernovae:
+The usual analysis keeps the data and the SN theory the same and fits several cosmological models. Declare the data and the theory once. This example uses three made-up supernovae:
 
 ```python
-from sazerac import FlatLambdaCDM, Sazerac, SNData, SNTheory, populations
+from astropy.cosmology import Planck18
+from sazerac import Fixed, FlatLambdaCDM, Sazerac, SNData, SNTheory, populations, priors
 from sazerac.standardizations import Linear
 
 data = SNData.from_table(
@@ -27,8 +28,43 @@ theory = SNTheory(
     distributions={"x1": populations.Normal(), "c": populations.Normal()},
     slopes={"x1": Linear(), "c": Linear()},
 )
-analysis = Sazerac(data, theory, FlatLambdaCDM())
+```
 
+Then list the cosmologies and build one analysis for each:
+
+```python
+cosmologies = {
+    "flat_lcdm": FlatLambdaCDM(),
+    "flat_lcdm_om_prior": FlatLambdaCDM(priors={"Om0": priors.Normal(0.31, 0.01)}),
+    "planck18": Fixed(Planck18),
+}
+analyses = {
+    name: Sazerac(data, theory, cosmology, name=name)
+    for name, cosmology in cosmologies.items()
+}
+```
+
+The first samples Ωm with its default uniform prior, the second adds an outside constraint on Ωm, and the third holds the cosmology fixed. Sample them all, then compare how well they predict the data:
+
+```python
+import arviz as az
+
+results = {name: a.sample(random_seed=1) for name, a in analyses.items()}
+print(az.compare(results, var_name="obs"))
+```
+
+The comparison is fair because every analysis has the same data and SN theory. It uses leave-one-out cross-validation (LOO).
+
+Three supernovae are too few for a real fit, so this example gives warnings: Sazerac reports poor convergence and ArviZ reports unreliable LOO values. Do not ignore either one with real data.
+
+`FlatLambdaCDM` and `Fixed` are the cosmologies available now. ΛCDM with curvature, wCDM and w0waCDM are planned, and each will be one more entry in `cosmologies`.
+
+## Checking the model graph
+
+You can draw a model before sampling it. This continues the example above:
+
+```python
+analysis = analyses["flat_lcdm"]
 graph = analysis.graph()  # a graphviz.Digraph, shown inline in Jupyter
 analysis.save_graph("model.dot")
 print(analysis.summary())
@@ -60,7 +96,15 @@ apt install graphviz
 
 ## Building a variant of an analysis
 
-A `Sazerac` object cannot be changed after it is built, so its model, `summary()` and saved description always agree. To try something different, build a second object from the first. This example continues from the one above and gives x1 a broken-linear standardization:
+A `Sazerac` object cannot be changed after it is built, so its model, `summary()` and saved description always agree. To try something different, build a second object from the first.
+
+**A different cosmology.** Reuse the data and the theory as they are:
+
+```python
+planck = Sazerac(analysis.data, analysis.theory, Fixed(Planck18), name="planck")
+```
+
+**A different SN theory.** Edit the theory's description and rebuild it. This gives x1 a broken-linear standardization:
 
 ```python
 from sazerac.standardizations import BrokenLinear
@@ -73,15 +117,13 @@ broken = Sazerac(analysis.data, broken_theory, analysis.cosmology, name="broken"
 print(broken.summary())
 ```
 
-Everything you do not edit carries over, including priors you customized. Both analyses remain available, so you can sample each and compare them.
-
-To change only the data or the cosmology, reuse the theory as it is:
+Everything you do not edit carries over, including priors you customized. To fit the new theory with every cosmology, use it in the loop above:
 
 ```python
-from astropy.cosmology import Planck18
-from sazerac import Fixed
-
-fixed = Sazerac(analysis.data, analysis.theory, Fixed(Planck18), name="fixed")
+broken_analyses = {
+    name: Sazerac(data, broken_theory, cosmology, name=f"broken_{name}")
+    for name, cosmology in cosmologies.items()
+}
 ```
 
 This also works for component classes you write yourself, as long as they are defined at the top level of a module or notebook, not inside a function.
