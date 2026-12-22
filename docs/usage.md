@@ -99,7 +99,7 @@ Three supernovae are too few for a real fit, so this example gives warnings: Saz
 
 Some combinations of `Om0` and `Ok0` are impossible for your data: the universe has no Big Bang within the redshift range of the supernovae, or a supernova lies at or beyond the antipode (the far side) of a closed universe. Sazerac gives them zero likelihood, so they are never part of the result.
 
-Distances are less accurate very close to the no-Big-Bang boundary. For the highest-redshift supernova the error is about 0.001 mag when `Ok0` is 0.01 from the boundary, and up to 0.15 mag at the boundary itself. If your posterior reaches the boundary, sampling may also report divergences, which triggers the convergence warning.
+Distances are less accurate very close to the no-Big-Bang boundary, mainly for the highest-redshift supernova in a small sample. The error is at most about 0.002 mag when `Ok0` is 0.01 from the boundary, but can exceed 1 mag within about 0.0005 of it. With hundreds of supernovae the affected strip is much thinner. If your posterior reaches the boundary, sampling may also report divergences, which triggers the convergence warning.
 
 AstroPy 8.0.x returns NaN or wrong distances for its own `LambdaCDM` when ΩΛ is negative. This affects `Fixed(...)` around such a cosmology and the AstroPy object from `LambdaCDM().astropy(...)`, but not a sampled `LambdaCDM`.
 

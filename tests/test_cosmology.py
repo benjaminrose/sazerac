@@ -146,6 +146,20 @@ def test_w0wa_matches_astropy(z, w0, wa):
     )
 
 
+# One SN, so no neighbor shortens a step: these z expose a _MAX_STEP above 0.25.
+@pytest.mark.parametrize("z", [0.25, 0.3, 2.5])
+def test_w0wa_single_sn_at_extreme_dark_energy(z):
+    values = {"Om0": 0.01, "w0": -10.0, "wa": -20.0}
+    c = Flatw0waCDM()
+    params = {k: pt.dscalar(k) for k in values}
+    mu = c.distmod(np.array([z]), **params)
+    at = {params[k]: v for k, v in values.items()}
+    ref = c.astropy(**values).distmod(np.array([z])).value
+    np.testing.assert_allclose(mu.eval(at), ref, rtol=0, atol=1.5e-5)
+    for g in pytensor.grad(mu.sum(), list(params.values())):
+        assert np.isfinite(g.eval(at))
+
+
 @pytest.mark.parametrize("z", SAMPLES)
 @pytest.mark.parametrize("w0", [-2.0, -0.8, 0.0])
 def test_wcdm_matches_astropy(z, w0):
