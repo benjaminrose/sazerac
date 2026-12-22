@@ -31,7 +31,7 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Job `check` is a Python 3.12/3.13/3.14 matrix running `make check PYTEST_ARGS='-m "not slow"'`. Job `package` runs `uv build` and `scripts/smoke_test.py` against the wheel and the sdist. Actions are pinned by commit SHA. `.github/CODEOWNERS` assigns every file to the owner. `.github/dependabot.yml` groups weekly `uv.lock` updates into one pull request; CI skips the slow sampling tests, so run `uv run pytest -m slow` on it when PyMC, PyTensor or nutpie change. `make check` also formats and lints `scripts/` and `benchmarks/`.
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Job `check` is a Python 3.12/3.13/3.14 matrix running `make check PYTEST_ARGS='-m "not slow"'`. Job `package` runs `uv build` and `scripts/smoke_test.py` against the wheel and the sdist. Actions are pinned by commit SHA. `.github/CODEOWNERS` assigns every file to the owner. `make check` also formats and lints `scripts/` and `benchmarks/`.
 
 ## Architecture
 
@@ -73,3 +73,5 @@ Current limitations that matter when editing:
 ## Packaging
 
 The version is single-sourced in `pyproject.toml`; `sazerac.__version__` reads it from installed metadata, so on a release also update `version` and `date-released` in `CITATION.cff`. Every PR adds a line under `## [Unreleased]` in `CHANGELOG.md` (Keep a Changelog). `src/sazerac/py.typed` marks the package as typed. Optional GPU sampling lives in the `jax` extra.
+
+`.github/dependabot.yml` groups weekly `uv.lock` updates into one pull request; CI skips the slow sampling tests, so run `uv run pytest -m slow` on it when PyMC, PyTensor or nutpie change.
