@@ -289,7 +289,7 @@ Later build steps add their own boxes: one per population and the non-Ia compone
 
 **Preconditions in the builder.**
 
-- `obs` gets a sampling function that draws from the declared generative model (latents from their populations, standardization shifts, intrinsic scatter, measurement noise). PyMC needs it to evaluate shapes for the graph, and it also provides prior and posterior predictive draws (§5.5), part of what `simulate()` needs.
+- `obs` gets a sampling function that draws from the declared generative model (latents from their populations, standardization shifts, intrinsic scatter, measurement noise). PyMC needs it to evaluate shapes for the graph, and it also provides prior and posterior predictive draws (§5.5), part of what `simulate()` needs. Draws are the marginal of m_B, not conditioned on the observed x1 and c, so they test the population distribution of m_B but must not be paired with the observed x1 or c; joint draws of every observable come from `simulate()`. Steps that change the observed distribution (contaminants in step 4, selection in step 6) must update the sampling function to match the likelihood.
 - The `observations` data node feeds `obs` as an input, so the data's connection to the likelihood is visible.
 
 **Deferred.** Named intermediate quantities (per-SN μ(z) + M_B, per-observable magnitude shifts) as Deterministics would show the process more directly, but each stores n_sn values per draw. Revisit after seeing the grouped graph on real models.

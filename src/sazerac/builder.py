@@ -513,6 +513,10 @@ def build_model(
     ``name`` labels the analysis; it is not used as a PyMC name prefix.
     ``n_quadrature`` is the node count per numerically integrated latent (per piece
     between kinks for a latent with kinks).
+
+    A draw of ``"obs"`` is from the marginal of m_B under the declared model, not
+    conditioned on the observed x1 and c (or other standardized observables). Do not
+    pair a drawn m_B with them: the standardization trend would look washed out.
     """
     observables = check_observables(data, theory)
     components = _components(theory)
@@ -522,7 +526,7 @@ def build_model(
 
     coords = {"sn": np.arange(data.n_sn), "observable": list(observables)}
     with pm.Model(coords=coords) as model:
-        pm.Data("observations", values, dims=("sn", "observable"))
+        observations = pm.Data("observations", values, dims=("sn", "observable"))
         params = {
             n: p.to_pymc(n) for n, p in parameter_priors(theory, cosmology).items()
         }
@@ -552,13 +556,21 @@ def build_model(
         flat = [offset, params["sigma_int"], *flat]
         flat = [pt.as_tensor(x, dtype="float64") for x in flat]
 
-        def logp(value: TensorVariable, *args: TensorVariable) -> TensorVariable:
+        def unpack(args: Sequence[Any]) -> tuple[Any, Any, list[Any]]:
+            """Split the parameters into offset, sigma_int and per-latent groups."""
             it = iter(args)
             off, sig_int = next(it), next(it)
-            lats = []
+            groups = []
             for std, names in std_info:
                 mean, sigma = next(it), next(it)
-                p = {n: next(it) for n in names}
+                groups.append((std, mean, sigma, {n: next(it) for n in names}))
+            return off, sig_int, groups
+
+        def logp(value: TensorVariable, *args: TensorVariable) -> TensorVariable:
+            *model_args, others = args
+            off, sig_int, groups = unpack(model_args)
+            lats = []
+            for std, mean, sigma, p in groups:
                 if std is None:
                     lats.append(Latent(mean, sigma, LinearShift(0.0)))
                 else:
@@ -566,10 +578,34 @@ def build_model(
                     magnitude = partial(std.magnitude_shift, **p)
                     kinks = tuple(std.kinks(**p))
                     lats.append(Latent(mean, sigma, shift, magnitude, kinks))
-            o = pt.concatenate([value[:, None], pt.as_tensor(values[:, 1:])], axis=1)
+            o = pt.concatenate([value[:, None], others], axis=1)
             return marginal_logp(o, cov, off, sig_int, lats, n_quadrature)
 
+        def random(
+            *args: np.ndarray,
+            rng: np.random.Generator,
+            size: tuple[int, ...] | None,
+        ) -> np.ndarray:
+            """Draw magnitudes from their marginal; observed others are not used."""
+            off, sig_int, groups = unpack(args[:-1])
+            shape = (data.n_sn,) if size is None else tuple(size)
+            magnitude = off + rng.normal(0.0, sig_int, shape)
+            for std, mean, sigma, p in groups:
+                if std is not None:
+                    true_value = rng.normal(mean, sigma, shape)
+                    magnitude = magnitude + std.magnitude_shift(true_value, **p)
+            return magnitude + rng.normal(0.0, np.sqrt(cov[:, 0, 0]), shape)
+
         # The observed value is the magnitude column, so "obs" has dims ("sn",) and one
-        # pointwise term per SN; the other observables enter the logp as constants.
-        pm.CustomDist("obs", *flat, logp=logp, observed=values[:, 0], dims="sn")
+        # pointwise term per SN; the other observables are its last parameter.
+        pm.CustomDist(
+            "obs",
+            *flat,
+            observations[:, 1:],
+            logp=logp,
+            random=random,
+            signature=",".join(["()"] * len(flat)) + ",(k)->()",
+            observed=values[:, 0],
+            dims="sn",
+        )
     return model
