@@ -268,13 +268,27 @@ def test_same_form_populations_need_order_by():
     tripp().check_identified()
 
 
-def test_every_pair_of_populations_is_checked_for_the_same_form():
-    broken = SNPopulation("b", slopes={"x1": BrokenLinear()})
+def test_every_pair_of_populations_is_checked_for_the_same_form(unlocated_normal):
     shared = {"distributions": {"x1": Normal()}, "slopes": {"x1": Linear()}}
-    SNTheory(**shared, populations=[SNPopulation("a"), broken]).check_identified()
-    three = [SNPopulation("a"), broken, SNPopulation("d")]
+    other = SNPopulation("b", distributions={"x1": unlocated_normal()})
+    SNTheory(**shared, populations=[SNPopulation("a"), other]).check_identified()
+    three = [SNPopulation("a"), other, SNPopulation("d")]
     with pytest.raises(ValueError, match="'a' and 'd'"):
         SNTheory(**shared, populations=three).check_identified()
+
+
+def test_slope_classes_do_not_keep_populations_apart():
+    # BrokenLinear contains Linear, so these populations can still swap labels.
+    theory = SNTheory(
+        distributions={"x1": Normal()},
+        slopes={"x1": Linear()},
+        populations=[
+            SNPopulation("a"),
+            SNPopulation("b", slopes={"x1": BrokenLinear()}),
+        ],
+    )
+    with pytest.raises(ValueError, match="'a' and 'b'"):
+        theory.check_identified()
 
 
 @pytest.fixture
@@ -349,6 +363,11 @@ def test_one_population_must_be_the_magnitude_reference():
 def test_population_names_are_checked(name):
     with pytest.raises(ValueError, match="name"):
         SNTheory(populations=[SNPopulation(name)])
+
+
+def test_population_name_must_be_a_string():
+    with pytest.raises(TypeError, match="Population name must be a string, got 3"):
+        SNPopulation(3)  # type: ignore[arg-type]
 
 
 def test_new_options_are_type_checked():

@@ -51,6 +51,8 @@ class SNPopulation:
     magnitude_offset: Prior | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.name, str):
+            raise TypeError(f"Population name must be a string, got {self.name!r}")
         if not self.name.isidentifier() or self.name in _RESERVED_NAMES:
             raise ValueError(
                 f"Population name {self.name!r} must be a valid Python identifier, "
@@ -333,13 +335,15 @@ class SNTheory:
     def check_identified(self) -> None:
         """Raise if populations of the same form could swap labels.
 
-        Two populations have the same form when every property has the same component
-        class in both.
+        Two populations have the same form when every observable has the same
+        distribution class in both; slope classes do not tell populations apart.
         """
         if self._order_by is not None or self._identified_by_priors:
             return
         for (a, first), (b, second) in combinations(self._resolved.items(), 2):
-            if all(type(first[key][0]) is type(second[key][0]) for key in first):
+            if all(
+                type(first[obs][0]) is type(second[obs][0]) for obs in self._observables
+            ):
                 raise ValueError(
                     f"Populations {a!r} and {b!r} have the same form, so they could "
                     "swap labels during sampling. Use order_by (for example "

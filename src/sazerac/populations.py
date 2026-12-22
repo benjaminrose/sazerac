@@ -36,7 +36,10 @@ class Population(Component, abstract=True):
 
     @abstractmethod
     def draw(self, rng: np.random.Generator, size: int, **params: float) -> np.ndarray:
-        """Draw ``size`` values from the population."""
+        """Draw ``size`` values from the distribution that ``form`` gives.
+
+        Draws of ``obs`` use this method, so a mismatch would break predictive checks.
+        """
 
 
 class Normal(Population):

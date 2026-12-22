@@ -208,7 +208,7 @@ one = mixture.replace(
 
 ### Keeping populations apart
 
-Two populations of the same form (the same component classes for every observable) are interchangeable. Swapping the labels "fast" and "slow", with all of their parameters, gives exactly the same likelihood. The sampler can then swap them between chains or in the middle of one, and `x1_mu_fast` becomes a blend of both populations with no useful meaning. Sazerac therefore does not build such a model until you say what keeps the populations apart. There are two ways.
+Two populations have the same form when they use the same distribution class for every observable. Nothing in such a model says which one is "fast" and which is "slow": swapping the labels, with all of their parameters, gives the same likelihood. Different slope classes do not prevent this, because `BrokenLinear` with two equal slopes is `Linear`. The sampler can then swap the labels between chains or in the middle of one, and `x1_mu_fast` becomes a blend of both populations with no useful meaning. Sazerac therefore does not build such a model until you say what keeps the populations apart. There are two ways.
 
 **`order_by="x1"` is the normal choice.** List the populations in ascending order of their mean x1, as in the example above. The means are then sampled so that `x1_mu_fast < x1_mu_slow` always holds. It works for any observable in which every population has its own distribution with a `Normal` prior on the mean. If your populations differ only in another property, such as a slope, give each its own x1 distribution as well or use the second way.
 
