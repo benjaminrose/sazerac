@@ -49,7 +49,7 @@ class Sazerac:
         if name in _READ_ONLY:
             raise AttributeError(
                 f"{name!r} is read-only, because the model is built from the inputs "
-                "once; build a new Sazerac to change it (see the usage guide)"
+                "once; use replace() to build a new one (see the usage guide)"
             )
         super().__setattr__(name, value)
 
@@ -77,6 +77,35 @@ class Sazerac:
     def model(self) -> pm.Model:
         """The PyMC model built from the inputs."""
         return self._model
+
+    def replace(
+        self,
+        *,
+        data: SNData | None = None,
+        theory: SNTheory | None = None,
+        cosmology: Cosmology | None = None,
+        name: str | None = None,
+        **theory_changes: Any,
+    ) -> Sazerac:
+        """Return a new, unsampled analysis with the given parts changed.
+
+        Other keywords go to ``SNTheory.replace`` and cannot be combined with
+        ``theory``.
+        """
+        if theory is not None and theory_changes:
+            raise TypeError(
+                f"give either theory or {sorted(theory_changes)} to replace(), not both"
+            )
+        if theory is None:
+            theory = self.theory
+            if theory_changes:
+                theory = theory.replace(**theory_changes)
+        return type(self)(
+            data=self.data if data is None else data,
+            theory=theory,
+            cosmology=self.cosmology if cosmology is None else cosmology,
+            name=self.name if name is None else name,
+        )
 
     def sample(
         self,

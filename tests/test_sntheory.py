@@ -2,7 +2,7 @@
 
 import pytest
 
-from sazerac import SNPopulation, SNTheory
+from sazerac import SNPopulation, SNTheory, populations, priors
 from sazerac.populations import Normal
 from sazerac.priors import HalfCauchy
 from sazerac.priors import Normal as NormalPrior
@@ -188,3 +188,55 @@ def test_read_only_attributes():
 def test_prior_type_checked():
     with pytest.raises(TypeError, match="dispersion"):
         SNTheory(dispersion=0.1)  # type: ignore[arg-type]
+
+
+def test_replace_merges_by_observable_and_keeps_the_rest():
+    theory = SNTheory(
+        distributions={"x1": populations.Normal(), "c": populations.Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        dispersion=priors.HalfNormal(0.2),
+    )
+    before = theory.to_spec()
+    new = theory.replace(slopes={"x1": BrokenLinear(break_point=0.0)})
+    expected = theory.to_spec()
+    expected["slopes"]["x1"] = BrokenLinear(break_point=0.0).to_spec()
+    assert new.to_spec() == expected
+    assert theory.to_spec() == before
+
+
+def test_replace_magnitude_distributions_and_global_priors():
+    theory = SNTheory(
+        distributions={
+            "x1": populations.Normal(),
+            "c": populations.Normal(priors={"mu": priors.Normal(0.0, 0.1)}),
+        },
+    )
+    x1 = populations.Normal(priors={"mu": priors.Normal(0.0, 2.0)})
+    new = theory.replace(
+        magnitude="mag",
+        distributions={"x1": x1},
+        absolute_magnitude=priors.Normal(-19.3, 0.1),
+        dispersion=priors.HalfNormal(0.2),
+    )
+    assert new.magnitude == "mag"
+    assert new.distributions["x1"] is x1
+    assert new.distributions["c"] is theory.distributions["c"]
+    assert new.absolute_magnitude == priors.Normal(-19.3, 0.1)
+    assert new.dispersion == priors.HalfNormal(0.2)
+
+
+def test_replace_populations_as_a_whole():
+    theory = SNTheory(
+        distributions={"x1": populations.Normal()},
+        slopes={"x1": Linear()},
+        populations=[SNPopulation("a"), SNPopulation("b")],
+    )
+    replaced = theory.replace(populations=[SNPopulation("d")])
+    assert [p.name for p in replaced.populations] == ["d"]
+    assert theory.replace(populations=()).populations == ()
+    assert [p.name for p in theory.replace(magnitude="mag").populations] == ["a", "b"]
+
+
+def test_replace_rejects_unknown_argument():
+    with pytest.raises(TypeError, match="slope"):
+        SNTheory(distributions={}, slopes={}).replace(slope={})

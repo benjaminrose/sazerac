@@ -96,37 +96,37 @@ apt install graphviz
 
 ## Building a variant of an analysis
 
-A `Sazerac` object cannot be changed after it is built, so its model, `summary()` and saved description always agree. To try something different, build a second object from the first.
+A `Sazerac` object cannot be changed after it is built, so its model, `summary()` and saved description always agree. To try something different, use `replace()`. It returns a new, unsampled analysis with the parts you name changed and everything else carried over, and leaves the original as it was.
 
-**A different cosmology.** Reuse the data and the theory as they are:
+**A different cosmology.** The data and the theory are reused as they are:
 
 ```python
-planck = Sazerac(analysis.data, analysis.theory, Fixed(Planck18), name="planck")
+planck = analysis.replace(cosmology=Fixed(Planck18), name="planck")
 ```
 
-**A different SN theory.** Edit the theory's description and rebuild it. This gives x1 a broken-linear standardization:
+**A different SN theory.** `replace()` also takes any argument of `SNTheory`. This gives x1 a broken-linear standardization:
 
 ```python
 from sazerac.standardizations import BrokenLinear
 
-spec = analysis.theory.to_spec()  # a new dict; editing it does not affect analysis
-spec["slopes"]["x1"] = BrokenLinear(break_point=0.0).to_spec()
-broken_theory = SNTheory.from_spec(spec)
-
-broken = Sazerac(analysis.data, broken_theory, analysis.cosmology, name="broken")
+broken = analysis.replace(
+    slopes={"x1": BrokenLinear(break_point=0.0)}, name="broken"
+)
 print(broken.summary())
 ```
 
-Everything you do not edit carries over, including priors you customized. To fit the new theory with every cosmology, use it in the loop above:
+`slopes` and `distributions` are merged by observable, so c keeps its standardization. `populations` is replaced as a whole. Everything you do not replace carries over, including priors you customized. Without `name`, the new analysis keeps the original name.
+
+To fit the new theory with every cosmology, use it in the loop above:
 
 ```python
 broken_analyses = {
-    name: Sazerac(data, broken_theory, cosmology, name=f"broken_{name}")
+    name: broken.replace(cosmology=cosmology, name=f"broken_{name}")
     for name, cosmology in cosmologies.items()
 }
 ```
 
-This also works for component classes you write yourself, as long as they are defined at the top level of a module or notebook, not inside a function.
+You can also pass a whole new theory as `theory=`, but not together with `SNTheory` arguments. To remove an observable, build a new `SNTheory`. `SNTheory.replace()` works the same way on a theory alone.
 
 ## Predictive draws
 
