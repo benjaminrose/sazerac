@@ -7,8 +7,10 @@ import pytensor
 import pytensor.tensor as pt
 import pytest
 
-from sazerac import components
+from sazerac import Flatw0waCDM, FlatwCDM, components, priors
 from sazerac.cosmology import Cosmology, Fixed, FlatLambdaCDM
+
+SAMPLES = [np.array([2.5]), np.array([0.05, 0.08, 2.0]), np.geomspace(0.01, 2.5, 50)]
 
 
 @pytest.mark.parametrize("Om0", [0.1, 0.3, 0.5])
@@ -128,3 +130,54 @@ def test_distmod_gradient_matches_finite_difference():
     h = 1e-5
     fd = (f(0.3 + h) - f(0.3 - h)) / (2 * h)
     assert grad == pytest.approx(fd, rel=1e-5)
+
+
+@pytest.mark.parametrize("z", SAMPLES)
+@pytest.mark.parametrize("w0", [-10.0, -1.0, -0.36, 5.0])
+@pytest.mark.parametrize("wa", [-20.0, -8.8, 0.0, 10.0])
+def test_w0wa_matches_astropy(z, w0, wa):
+    values = {"Om0": 0.3, "w0": w0, "wa": wa}
+    c = Flatw0waCDM()
+    mu = c.distmod(z, **{k: pt.constant(v) for k, v in values.items()}).eval()
+    np.testing.assert_allclose(
+        mu, c.astropy(**values).distmod(z).value, rtol=0, atol=2e-6
+    )
+
+
+@pytest.mark.parametrize("z", SAMPLES)
+@pytest.mark.parametrize("w0", [-2.0, -0.8, 0.0])
+def test_wcdm_matches_astropy(z, w0):
+    values = {"Om0": 0.3, "w0": w0}
+    c = FlatwCDM()
+    mu = c.distmod(z, **{k: pt.constant(v) for k, v in values.items()}).eval()
+    np.testing.assert_allclose(
+        mu, c.astropy(**values).distmod(z).value, rtol=0, atol=2e-6
+    )
+
+
+def test_flat_models_reduce_to_lcdm():
+    z = np.array([0.1, 1.0, 2.5])
+    ref = FlatLambdaCDM().distmod(z, Om0=pt.constant(0.3)).eval()
+    w = FlatwCDM().distmod(z, Om0=pt.constant(0.3), w0=pt.constant(-1.0)).eval()
+    np.testing.assert_allclose(w, ref, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "cls, expected",
+    [
+        (FlatwCDM, {"Om0": priors.Uniform(0, 1), "w0": priors.Uniform(-2, 0)}),
+        (
+            Flatw0waCDM,
+            {
+                "Om0": priors.Uniform(0, 1),
+                "w0": priors.Uniform(-10, 5),
+                "wa": priors.Uniform(-20, 10),
+            },
+        ),
+    ],
+)
+def test_default_priors_and_spec_round_trip(cls, expected):
+    c = cls()
+    assert dict(c.resolved_priors()) == expected
+    rebuilt = components.from_spec("cosmology", c.to_spec())
+    assert type(rebuilt) is cls and rebuilt.to_spec() == c.to_spec()

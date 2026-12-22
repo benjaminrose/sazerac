@@ -17,11 +17,12 @@ from sazerac import priors
 from sazerac.components import Component
 from sazerac.priors import Prior
 
-__all__ = ["Cosmology", "FlatLambdaCDM", "Fixed"]
+__all__ = ["Cosmology", "FlatLambdaCDM", "FlatwCDM", "Flatw0waCDM", "Fixed"]
 
 _C_KMS = 299792.458
 _GL_NODES = 8
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(_GL_NODES)
+_MAX_STEP = 0.25  # widest redshift interval given one set of nodes
 
 
 def _check_z(z: np.ndarray) -> np.ndarray:
@@ -44,21 +45,36 @@ class Cosmology(Component, abstract=True):
         """Return the dimensionless Hubble rate H(z) / H0."""
 
     def distmod(self, z: np.ndarray, **params: TensorVariable) -> TensorVariable:
-        """Return the distance modulus at redshifts ``z`` for a flat universe.
-
-        Integrates 1/E over [0, max(z)] with Gauss-Legendre nodes on each interval
-        between consecutive sorted unique redshifts.
-        """
+        """Return the distance modulus at redshifts ``z`` for a flat universe."""
         z = _check_z(z)
-        zs, inverse = np.unique(z, return_inverse=True)
-        lo = np.concatenate([[0.0], zs[:-1]])
-        half = (zs - lo) / 2
+        integral = self._comoving_integral(z, **params)
+        d_l = (1.0 + z) * (_C_KMS / self.H0_REF) * integral
+        return 5.0 * pt.log10(d_l) + 25.0
+
+    def _comoving_integral(
+        self, z: np.ndarray, **params: TensorVariable
+    ) -> TensorVariable:
+        """Integrate 1/E from 0 to each of the already checked redshifts ``z``.
+
+        Gauss-Legendre nodes go on each interval between sorted unique redshifts,
+        with intervals wider than ``_MAX_STEP`` split into equal steps.
+        """
+        zs = np.unique(z)
+        starts = np.concatenate([[0.0], zs[:-1]])
+        steps = np.ceil((zs - starts) / _MAX_STEP).astype(int)
+        edges = np.concatenate(
+            [[0.0]]
+            + [
+                np.linspace(a, b, n + 1)[1:]
+                for a, b, n in zip(starts, zs, steps, strict=True)
+            ]
+        )
+        lo = edges[:-1]
+        half = np.diff(edges) / 2
         nodes = lo[:, None] + half[:, None] * (_GL_X[None, :] + 1)
         inv_e = 1.0 / self.E(pt.constant(nodes), **params)
         pieces = pt.sum(inv_e * (half[:, None] * _GL_W[None, :]), axis=1)
-        integral = pt.cumsum(pieces)[inverse.reshape(-1)].reshape(z.shape)
-        d_l = (1.0 + z) * (_C_KMS / self.H0_REF) * integral
-        return 5.0 * pt.log10(d_l) + 25.0
+        return pt.cumsum(pieces)[np.searchsorted(edges, z) - 1]
 
     def astropy(self, **values: float) -> FLRW:
         """Return the equivalent AstroPy cosmology for the given parameter values."""
@@ -76,6 +92,47 @@ class FlatLambdaCDM(Cosmology):
 
     def astropy(self, **values: float) -> FLRW:
         return astropy.cosmology.FlatLambdaCDM(H0=self.H0_REF, Om0=values["Om0"])
+
+
+class FlatwCDM(Cosmology):
+    """Flat wCDM with constant dark-energy equation of state ``w0``, no radiation."""
+
+    params = {
+        "Om0": priors.Uniform(0.0, 1.0),
+        "w0": priors.Uniform(-2.0, 0.0),
+    }
+
+    def E(self, z: TensorVariable, **params: TensorVariable) -> TensorVariable:
+        om, w0 = params["Om0"], params["w0"]
+        dark_energy = (1.0 + z) ** (3.0 * (1.0 + w0))
+        return pt.sqrt(om * (1.0 + z) ** 3 + (1.0 - om) * dark_energy)
+
+    def astropy(self, **values: float) -> FLRW:
+        return astropy.cosmology.FlatwCDM(
+            H0=self.H0_REF, Om0=values["Om0"], w0=values["w0"]
+        )
+
+
+class Flatw0waCDM(Cosmology):
+    """Flat cosmology with w(a) = ``w0`` + ``wa`` (1 - a) and no radiation."""
+
+    params = {
+        "Om0": priors.Uniform(0.0, 1.0),
+        "w0": priors.Uniform(-10.0, 5.0),
+        "wa": priors.Uniform(-20.0, 10.0),
+    }
+
+    def E(self, z: TensorVariable, **params: TensorVariable) -> TensorVariable:
+        om, w0, wa = params["Om0"], params["w0"], params["wa"]
+        dark_energy = (1.0 + z) ** (3.0 * (1.0 + w0 + wa)) * pt.exp(
+            -3.0 * wa * z / (1.0 + z)
+        )
+        return pt.sqrt(om * (1.0 + z) ** 3 + (1.0 - om) * dark_energy)
+
+    def astropy(self, **values: float) -> FLRW:
+        return astropy.cosmology.Flatw0waCDM(
+            H0=self.H0_REF, Om0=values["Om0"], w0=values["w0"], wa=values["wa"]
+        )
 
 
 _UNITS = {"H0": u.km / u.s / u.Mpc, "Tcmb0": u.K, "m_nu": u.eV}
