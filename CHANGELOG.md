@@ -48,6 +48,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Drawing `obs` with a component class defined inside a function, or declared with `name=`, no longer fails under numba with "already registered". Unpickling a component no longer changes the registry; it used to replace a script's own class with an empty copy.
 - `make check` lints `benchmarks/` again, and the README again says population mixtures are planned (both were lost in a merge).
 
 ### Removed
