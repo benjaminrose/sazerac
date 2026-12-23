@@ -246,6 +246,45 @@ Sazerac does not check that your priors are enough. If they overlap too much, th
 
 **Do not use either fit alone to decide whether there are two populations.** Priors that keep populations apart bias that test: they stop the two from merging, so they look distinct even when the data has only one population. An ordering has a weaker form of the same effect, because the difference between the means can never be zero or negative.
 
+### A population that is not one Gaussian
+
+A population's distribution can be a sum of Gaussians. Nothing is sampled per supernova: each Gaussian term is marginalized like a single Gaussian. Sazerac has no built-in class for this, so write one. `form` returns a `GaussianMixtureForm`, and `draw` must draw from that same distribution:
+
+```python
+import numpy as np
+from sazerac.populations import GaussianMixtureForm, Population
+
+
+class TwoPeaks(Population):
+    params = {
+        "mu": priors.Normal(0.0, 1.0),
+        "gap": priors.HalfNormal(1.0),
+        "sigma": priors.HalfNormal(1.0),
+    }
+
+    def form(self, **params):
+        return GaussianMixtureForm(
+            weights=[0.3, 0.7],
+            means=[params["mu"], params["mu"] + params["gap"]],
+            sigmas=[params["sigma"], params["sigma"]],
+        )
+
+    def draw(self, rng, size, **params):
+        upper = rng.random(size) >= 0.3
+        return rng.normal(params["mu"] + upper * params["gap"], params["sigma"], size)
+
+
+peaks = theory.replace(
+    distributions={"x1": TwoPeaks(), "c": populations.Normal()}
+)
+```
+
+- **Weights** must be positive and sum to 1. Sazerac checks this only when all of them are plain numbers. If a weight is a sampled parameter, your `form` must guarantee it, for example `[w, 1 - w]` with a uniform prior on `w` from 0 to 1.
+- **Cost** grows as the product of the term counts. Two terms for x1 and three for c are six likelihood evaluations per supernova, for each population that uses both.
+- **Ordering.** `order_by` needs a class attribute `location` that names the parameter to order. A mixture has none unless you set it. In `TwoPeaks`, `location = "mu"` would order the lower peaks, not the population means.
+- **Keeping populations apart.** Sazerac asks for `order_by` or `identified_by_priors` only when populations use the same distribution classes. A population that is a sum of Gaussians with free weights, means and widths can still trade a Gaussian with a `Normal` population beside it, and the fit builds without an error. Constrain the terms, as `TwoPeaks` does, or use priors that keep them apart.
+- **Where to define the class.** Put it in a module or at the top level of a script or notebook, not inside a function. Otherwise predictive draws fail with an "already registered" error.
+
 ## Predictive draws
 
 Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
