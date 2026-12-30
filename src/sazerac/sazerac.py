@@ -7,7 +7,7 @@ import os
 import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import graphviz
 import pymc as pm
@@ -19,6 +19,7 @@ from sazerac.builder import (
     parameter_groups,
     parameter_priors,
 )
+from sazerac.contaminants import Outliers
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.graph import model_graph, save_graph
@@ -103,11 +104,13 @@ class Sazerac:
         fractions: Dirichlet | None = None,
         order_by: str | None = None,
         identified_by_priors: bool | None = None,
+        outliers: Outliers | Literal[False] | None = None,
     ) -> Sazerac:
         """Return a new, unsampled analysis with the given parts changed.
 
-        ``None`` means unchanged. The arguments from ``magnitude`` on go to
-        ``SNTheory.replace`` and cannot be combined with ``theory``.
+        ``None`` means unchanged; ``outliers=False`` removes that component. The
+        arguments from ``magnitude`` on go to ``SNTheory.replace`` and cannot be
+        combined with ``theory``.
         """
         arguments = {
             "magnitude": magnitude,
@@ -119,6 +122,7 @@ class Sazerac:
             "fractions": fractions,
             "order_by": order_by,
             "identified_by_priors": identified_by_priors,
+            "outliers": outliers,
         }
         theory_changes: dict[str, Any] = {
             k: v for k, v in arguments.items() if v is not None

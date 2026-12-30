@@ -94,7 +94,7 @@ def test_predictive_shapes():
 
 def test_obs_draws_match_tripp_moments():
     data = noisy_data()
-    model = build_model(data, tripp(), FlatLambdaCDM())
+    model = build_model(data, tripp(outliers=False), FlatLambdaCDM())
     draws = pm.draw(pm.do(model, FIXED)["obs"], draws=N_DRAWS, random_seed=3)
 
     mean = (
@@ -115,7 +115,9 @@ def test_obs_draws_match_tripp_moments():
 def test_observable_without_standardization_does_not_shift_magnitude():
     data = noisy_data()
     theory = SNTheory(
-        distributions={"x1": Normal(), "c": Normal()}, slopes={"c": Linear()}
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"c": Linear()},
+        outliers=False,
     )
     model = build_model(data, theory, FlatLambdaCDM())
     fixed = {k: v for k, v in FIXED.items() if k != "x1_slope"}
@@ -145,6 +147,7 @@ def test_obs_draws_follow_nonlinear_shift(
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": std, "c": Linear()},
+        outliers=False,
     )
     model = build_model(data, theory, FlatLambdaCDM())
     fixed = {k: v for k, v in FIXED.items() if k != "x1_slope"}

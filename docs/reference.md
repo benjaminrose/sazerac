@@ -84,6 +84,13 @@
    :members:
 ```
 
+## sazerac.contaminants
+
+```{eval-rst}
+.. automodule:: sazerac.contaminants
+   :members:
+```
+
 ## sazerac.standardizations
 
 ```{eval-rst}

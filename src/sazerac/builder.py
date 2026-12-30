@@ -47,6 +47,7 @@ _LOG_2PI = math.log(2.0 * math.pi)
 _KINK_RANGE = 10.0
 # Linearization points stay this far inside a piece, so the slope is the piece's own.
 _KINK_EPS = 1e-6
+OUTLIER = "outlier"
 DEFAULT_NODES = 32
 """Quadrature nodes per numerically integrated latent, or per piece between its kinks
 (set by the accuracy tests in ``tests/test_quadrature.py``)."""
@@ -80,8 +81,9 @@ def check_observables(data: SNData, theory: SNTheory) -> tuple[str, ...]:
 
 
 def component_names(theory: SNTheory) -> tuple[str, ...]:
-    """Return the names of the mixture components, in the order of their fractions."""
-    return tuple(theory.resolved())
+    """Return the names of the mixture components: the populations, then "outlier"."""
+    names = tuple(theory.resolved())
+    return names if theory.outliers is False else (*names, OUTLIER)
 
 
 @dataclass(frozen=True)
@@ -122,7 +124,7 @@ def ordered_means(theory: SNTheory) -> tuple[str, tuple[str, ...]] | None:
     if theory.order_by is None or len(theory.populations) < 2:
         return None
     means, locations = [], []
-    for population in component_names(theory):
+    for population in theory.resolved():
         part = _parts(theory, population)[theory.order_by][0]
         assert isinstance(part.component, Population)
         assert part.component.location is not None
@@ -175,7 +177,7 @@ def _parameters(
                 f"Population: {population.name}",
             )
 
-    parts = {name: _parts(theory, name) for name in component_names(theory)}
+    parts = {name: _parts(theory, name) for name in theory.resolved()}
     shared_done = set()
     for obs in theory.standardized_observables():
         for population_parts in parts.values():
@@ -196,7 +198,19 @@ def _parameters(
                     group = f"Population: {part.population}"
                 priors = part.component.resolved_priors()
                 add({part.names[p]: v for p, v in priors.items()}, owner, group)
+    if theory.outliers is not False:
+        priors = {
+            f"{OUTLIER}_{p}": v for p, v in theory.outliers.resolved_priors().items()
+        }
+        for obs, prior in theory.outlier_widths().items():
+            priors[_outlier_width(obs)] = prior
+        add(priors, "the outliers", "Outliers")
     return out, groups
+
+
+def _outlier_width(obs: str) -> str:
+    """Return the name of the outliers' width parameter in an observable."""
+    return f"{OUTLIER}_{obs}_sigma"
 
 
 def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]:
@@ -655,9 +669,8 @@ def component_logps(
     Their log-sum-exp over components is each SN's log-likelihood. ``params`` maps model
     parameter names to values, and ``offset`` is mu(z) + M_B.
     """
-    names = component_names(theory)
     columns = []
-    for name in names:
+    for name in theory.resolved():
         shift = params.get(f"M_B_offset_{name}")
         total = offset if shift is None else offset + shift
         values = []
@@ -672,7 +685,19 @@ def component_logps(
             else pt.logsumexp(pt.stack(values, axis=1), axis=1)
         )
     out = pt.stack(columns, axis=1)
-    return out if len(names) == 1 else out + pt.log(params["fraction"])
+    if len(columns) > 1:
+        out = out + pt.log(params["fraction"])
+    if theory.outliers is False:
+        return out
+    # Unstandardized and centered on zero, with a width of its own for sigma_int.
+    latents = [
+        Latent(pt.zeros(()), params[_outlier_width(obs)], LinearShift(0.0))
+        for obs in theory.standardized_observables()
+    ]
+    outlier = marginal_logp(o, cov, offset, params[f"{OUTLIER}_sigma"], latents)
+    fraction = params[f"{OUTLIER}_fraction"]
+    outlier = outlier + pt.log(fraction)
+    return pt.concatenate([out + pt.log1p(-fraction), outlier[:, None]], axis=1)
 
 
 def _draw_shift(
@@ -719,7 +744,8 @@ def build_model(
 
     The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
     the full per-SN marginal over all observables (stored as data ``"observations"``)
-    and populations. ``name`` labels the analysis; it is not used as a PyMC name prefix.
+    and mixture components (populations and outliers). ``name`` labels the analysis; it
+    is not used as a PyMC name prefix.
     ``n_quadrature`` is the node count per numerically integrated latent (per piece
     between kinks for a latent with kinks).
 
@@ -732,17 +758,18 @@ def build_model(
     idx = [data.observables.index(o) for o in observables]
     values = np.asarray(data.values[:, idx], dtype=float)
     cov = np.asarray(data.covariance[:, idx][:, :, idx], dtype=float)
-    components = component_names(theory)
-    mixture = len(components) > 1
+    populations = tuple(theory.resolved())
+    several = len(populations) > 1
+    mixture = len(component_names(theory)) > 1
 
     coords = {"sn": np.arange(data.n_sn), "observable": list(observables)}
-    if mixture:
-        coords["population"] = list(components)
+    if several:
+        coords["population"] = list(populations)
     with pm.Model(coords=coords) as model:
         observations = pm.Data("observations", values, dims=("sn", "observable"))
         params = _create_parameters(theory, cosmology)
         # Kinks and closed forms are the same in every Gaussian term, so one will do.
-        _warn_if_slow(theory, {c: _terms(theory, c, params)[0][1] for c in components})
+        _warn_if_slow(theory, {p: _terms(theory, p, params)[0][1] for p in populations})
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}
         offset = cosmology.distmod(data.z, **cosmo) + params["M_B"]
@@ -774,8 +801,8 @@ def build_model(
             by_name = dict(zip(names, named, strict=True))
             shape = (data.n_sn,) if size is None else tuple(size)
             magnitude = off + rng.normal(0.0, by_name["sigma_int"], shape)
-            shifts = [_draw_shift(theory, c, by_name, rng, shape) for c in components]
-            if mixture:
+            shifts = [_draw_shift(theory, p, by_name, rng, shape) for p in populations]
+            if several:
                 edges = np.cumsum(by_name["fraction"], axis=-1)[..., :-1]
                 chosen = np.sum(rng.random(shape)[..., None] > edges, axis=-1)
                 magnitude = magnitude + np.take_along_axis(
@@ -783,11 +810,15 @@ def build_model(
                 ).squeeze(-1)
             else:
                 magnitude = magnitude + shifts[0]
+            if theory.outliers is not False:
+                scatter = rng.normal(0.0, by_name[f"{OUTLIER}_sigma"], shape)
+                is_outlier = rng.random(shape) < by_name[f"{OUTLIER}_fraction"]
+                magnitude = np.where(is_outlier, off + scatter, magnitude)
             return magnitude + rng.normal(0.0, np.sqrt(cov[:, 0, 0]), shape)
 
         # The observed value is the magnitude column, so "obs" has dims ("sn",) and one
         # pointwise term per SN; the other observables are its last parameter.
-        shapes = ["(p)" if mixture and n == "fraction" else "()" for n in names]
+        shapes = ["(p)" if several and n == "fraction" else "()" for n in names]
         pm.CustomDist(
             "obs",
             pt.as_tensor(offset, dtype="float64"),

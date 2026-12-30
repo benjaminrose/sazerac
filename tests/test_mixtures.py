@@ -53,6 +53,7 @@ def two_theory(
             ),
             SNPopulation("slow", distributions={"x1": Normal()}),
         ],
+        outliers=False,
         **options,
     )
 
@@ -87,6 +88,7 @@ def one_theory(x1_slope: Standardization) -> SNTheory:
     return SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": x1_slope, "c": Linear()},
+        outliers=False,
     )
 
 
@@ -164,6 +166,7 @@ def test_three_populations_match_scipy():
             ),
         ],
         order_by="x1",
+        outliers=False,
     )
     data = make_two_populations(20, seed=8)
     values = two_values(
@@ -585,6 +588,7 @@ def test_one_population_of_two_with_a_mixture_matches_scipy():
                 magnitude_offset=priors.Normal(0.0, 0.1),
             ),
         ],
+        outliers=False,
     )
     values = two_values(x1_gap_fast=GAPS["x1"], M_B_offset_slow=OFFSET)
     del values["x1_mu_ordered"]
@@ -689,6 +693,7 @@ def test_c_mixture_with_two_broken_slopes():
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": BrokenLinear(), "c": BrokenLinear()},
+        outliers=False,
     )
     with pytest.warns(PerformanceWarning):
         single = Sazerac(data, theory, FlatLambdaCDM()).model

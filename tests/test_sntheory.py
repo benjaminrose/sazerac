@@ -179,6 +179,7 @@ def test_read_only_attributes():
         "fractions",
         "order_by",
         "identified_by_priors",
+        "outliers",
     ):
         with pytest.raises(AttributeError):
             setattr(t, attr, None)

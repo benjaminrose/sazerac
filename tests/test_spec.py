@@ -64,7 +64,9 @@ def test_mixture_options_roundtrip():
     assert (rebuilt.order_by, rebuilt.identified_by_priors) == ("x1", False)
 
 
-@pytest.mark.parametrize("key", ["fractions", "order_by", "identified_by_priors"])
+@pytest.mark.parametrize(
+    "key", ["fractions", "order_by", "identified_by_priors", "outliers"]
+)
 def test_missing_mixture_key_raises(key):
     spec = model_to_spec(tripp(), FlatLambdaCDM())
     del spec["theory"][key]

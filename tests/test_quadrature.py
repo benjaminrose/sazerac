@@ -95,6 +95,7 @@ def theory(x1: object, c: object) -> SNTheory:
     return SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": x1, "c": c},  # type: ignore[dict-item]
+        outliers=False,
     )
 
 

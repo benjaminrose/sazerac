@@ -82,6 +82,22 @@ def make_two_populations(
     return _observe(rng, z, mu + truth["M_B"] + truth["x1_slope"] * x1, x1, c, truth)
 
 
+def add_outliers(data: SNData, n_outliers: int, seed: int) -> SNData:
+    """Replace random SNe with outliers, alternately 1 to 2 mag too faint and bright.
+
+    Their x1 and c are broad Gaussians around zero, unrelated to the magnitude.
+    """
+    rng = np.random.default_rng(seed)
+    chosen = rng.choice(data.n_sn, n_outliers, replace=False)
+    mu = FlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z[chosen]).value
+    sign = np.where(np.arange(n_outliers) % 2, -1.0, 1.0)
+    table = data.table.copy()
+    table["m_B"][chosen] = mu + TRUTH["M_B"] + sign * rng.uniform(1.0, 2.0, n_outliers)
+    table["x1"][chosen] = rng.normal(0.0, 3.0, n_outliers)
+    table["c"][chosen] = rng.normal(0.0, 0.5, n_outliers)
+    return SNData(table, list(data.observables), data.covariance)
+
+
 def _observe(
     rng: np.random.Generator,
     z: np.ndarray,
