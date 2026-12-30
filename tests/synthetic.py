@@ -98,6 +98,68 @@ def add_outliers(data: SNData, n_outliers: int, seed: int) -> SNData:
     return SNData(table, list(data.observables), data.covariance)
 
 
+CONTAMINANT_TRUTH: dict[str, float] = {
+    "offset": 1.0,
+    "sigma": 0.6,
+    "x1_mu": -0.3,
+    "x1_sigma": 1.5,
+    "c_mu": 0.1,
+    "c_sigma": 0.2,
+    "scale": 2.0,
+}
+
+
+def make_photometric(n_sn: int, seed: int) -> tuple[SNData, np.ndarray]:
+    """Draw a photometric sample, and which of its objects are contaminants.
+
+    1% are outliers and 8% contaminants; 15% have no type probability and are never
+    contaminants. 90% of the type probabilities are exactly 0 or 1, of which 0.2% are
+    wrong, and the others q = 1 - P are uniform with contaminant odds of S q / (1 - q).
+    """
+    t = CONTAMINANT_TRUTH
+    clean = make_single_population(n_sn, seed)
+    data = add_outliers(clean, round(0.01 * n_sn), seed + 1)
+    rng = np.random.default_rng(seed + 2)
+    is_outlier = np.any(data.values != clean.values, axis=1)
+
+    typed = rng.permutation(n_sn)[round(0.15 * n_sn) :]
+    n_unsure = round(0.1 * len(typed))
+    unsure = typed[:n_unsure]
+    sure = typed[n_unsure:]
+    sure = sure[~is_outlier[sure]]  # outliers get the type probability 1 below
+    q = np.full(n_sn, np.nan)
+    q[typed] = 0.0
+    q[unsure] = rng.uniform(0.0, 1.0, n_unsure)
+    is_contaminant = np.zeros(n_sn, dtype=bool)
+    odds = t["scale"] * q[unsure] / (1 - q[unsure])
+    is_contaminant[unsure] = rng.random(n_unsure) < odds / (1 + odds)
+    is_contaminant &= ~is_outlier
+    n_left = round(0.08 * n_sn) - is_contaminant.sum()
+    is_contaminant[sure[:n_left]] = True
+    q[sure[:n_left]] = 1.0
+    # Confident mistakes, half missed contaminants and half rejected SNe Ia.
+    n_wrong = round(0.002 * (len(typed) - n_unsure))
+    q[sure[: n_wrong - n_wrong // 2]] = 0.0
+    q[sure[n_left : n_left + n_wrong // 2]] = 1.0
+
+    table = data.table.copy()
+    n = is_contaminant.sum()
+    x1 = rng.normal(t["x1_mu"], t["x1_sigma"], n)
+    c = rng.normal(t["c_mu"], t["c_sigma"], n)
+    mu = FlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z[is_contaminant]).value
+    m_b = mu + TRUTH["M_B"] + TRUTH["x1_slope"] * x1 + TRUTH["c_slope"] * c
+    m_b += rng.normal(t["offset"], t["sigma"], n)
+    noise = rng.multivariate_normal(np.zeros(3), measurement_covariance(), n)
+    for name, true, error in zip(
+        ("m_B", "x1", "c"), (m_b, x1, c), noise.T, strict=True
+    ):
+        table[name][is_contaminant] = true + error
+    table["p_ia"] = 1.0 - q
+    names = list(data.observables)
+    photometric = SNData(table, names, data.covariance, type_probability="p_ia")
+    return photometric, is_contaminant
+
+
 def _observe(
     rng: np.random.Generator,
     z: np.ndarray,
@@ -116,3 +178,7 @@ def _observe(
         {"z": z, "m_B": observed[:, 0], "x1": observed[:, 1], "c": observed[:, 2]}
     )
     return SNData(table, ["m_B", "x1", "c"], np.broadcast_to(cov, (n_sn, 3, 3)))
+
+
+# For checks of parameter names, which depend on the data only when it is photometric.
+NO_TYPES = make_single_population(5, seed=1)

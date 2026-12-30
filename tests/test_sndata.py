@@ -178,3 +178,60 @@ def test_masked_survey_raises():
     t["survey"] = np.ma.masked_array(["A", "B", "C"], mask=[False, True, False])
     with pytest.raises(ValueError, match="survey.*1"):
         SNData.from_table(t, OBS, errors=ERR, survey="survey")
+
+
+def typed(values: object, **options: object) -> SNData:
+    """Build from the test table with a type probability column."""
+    t = Table.read(CSV)
+    t["p_ia"] = values
+    return SNData.from_table(t, OBS, errors=ERR, type_probability="p_ia", **options)
+
+
+def test_type_probability_column():
+    d = typed([0.0, 0.3, 1.0])
+    np.testing.assert_array_equal(d.type_probability, [0.0, 0.3, 1.0])
+    assert d.is_photometric
+    with pytest.raises(ValueError, match="read-only"):
+        d.type_probability[0] = 0.5
+    direct = SNData(d.table, OBS, d.covariance, type_probability="p_ia")
+    np.testing.assert_array_equal(direct.type_probability, d.type_probability)
+    with pytest.raises(ValueError, match="'nope' not found"):
+        SNData(d.table, OBS, d.covariance, type_probability="nope")
+
+
+@pytest.mark.parametrize("bad", [-0.01, 1.01, np.inf, -np.inf])
+def test_type_probability_outside_zero_and_one_raises(bad):
+    with pytest.raises(ValueError, match=r"'p_ia'.*\[0, 1\].*index 1"):
+        typed([np.nan, bad, 0.5])
+
+
+def test_blank_type_probability_means_none():
+    masked = np.ma.masked_array([0.2, 5.0, 0.4], mask=[False, True, False])
+    for values in ([0.2, np.nan, 0.4], masked):
+        d = typed(values)
+        np.testing.assert_array_equal(d.type_probability, [0.2, np.nan, 0.4])
+        assert d.is_photometric
+
+
+def test_all_blank_type_probabilities_behave_as_no_column(tmp_path):
+    blank = np.ma.masked_array([1.0, 2.0, 3.0], mask=True)
+    for values in ([np.nan] * 3, blank):
+        d = typed(values)
+        assert d.type_probability is None
+        assert not d.is_photometric
+    # Readers give a blank column another type, such as integer or string.
+    t = Table.read(CSV)
+    t["p_ia"] = blank
+    t.write(tmp_path / "blank.csv")
+    frame = read_csv(CSV)
+    frame["p_ia"] = [None] * 3
+    for source in (tmp_path / "blank.csv", frame):
+        d = SNData.from_table(source, OBS, errors=ERR, type_probability="p_ia")
+        assert d.type_probability is None
+
+
+@pytest.mark.parametrize("values", [None, [1.0, 1.0, 1.0], [1.0, np.nan, 1.0]])
+def test_spectroscopic_samples_are_not_photometric(values):
+    d = SNData.from_table(CSV, OBS, errors=ERR) if values is None else typed(values)
+    assert d.is_photometric is False
+    assert (d.type_probability is None) == (values is None)

@@ -10,16 +10,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 import graphviz
+import numpy as np
 import pymc as pm
 import xarray
 
 from sazerac.builder import (
     build_model,
+    component_names,
+    contaminant_dims,
     ordered_means,
     parameter_groups,
     parameter_priors,
 )
-from sazerac.contaminants import Outliers
+from sazerac.contaminants import Contaminants, Outliers
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import ConvergenceWarning, check_convergence
 from sazerac.graph import model_graph, save_graph
@@ -105,12 +108,13 @@ class Sazerac:
         order_by: str | None = None,
         identified_by_priors: bool | None = None,
         outliers: Outliers | Literal[False] | None = None,
+        contaminants: Contaminants | Literal[False] | None = None,
     ) -> Sazerac:
         """Return a new, unsampled analysis with the given parts changed.
 
-        ``None`` means unchanged; ``outliers=False`` removes that component. The
-        arguments from ``magnitude`` on go to ``SNTheory.replace`` and cannot be
-        combined with ``theory``.
+        ``None`` means unchanged; ``outliers=False`` and ``contaminants=False`` remove
+        those components. The arguments from ``magnitude`` on go to
+        ``SNTheory.replace`` and cannot be combined with ``theory``.
         """
         arguments = {
             "magnitude": magnitude,
@@ -123,6 +127,7 @@ class Sazerac:
             "order_by": order_by,
             "identified_by_priors": identified_by_priors,
             "outliers": outliers,
+            "contaminants": contaminants,
         }
         theory_changes: dict[str, Any] = {
             k: v for k, v in arguments.items() if v is not None
@@ -184,7 +189,7 @@ class Sazerac:
 
         Takes ``var_names`` and ``graph_attr``, as in ``graph.model_graph``.
         """
-        groups = parameter_groups(self.theory, self.cosmology)
+        groups = parameter_groups(self.theory, self.cosmology, self.data)
         return model_graph(self.model, groups, **kwargs)
 
     def save_graph(self, path: str | os.PathLike[str], **kwargs: Any) -> Path:
@@ -193,11 +198,13 @@ class Sazerac:
 
     def summary(self) -> str:
         """Return the theory summary, each parameter's prior and the cosmology."""
-        priors = parameter_priors(self.theory, self.cosmology)
+        priors = parameter_priors(self.theory, self.cosmology, self.data)
         width = max(len(n) for n in priors)
         lines = [
             f"analysis: {self.name}",
             f"supernovae: {self.data.n_sn}",
+            f"mixture components: {', '.join(component_names(self.theory, self.data))}",
+            f"contaminants in this model: {self._contaminant_status()}",
             "",
             self.theory.summary(),
             "",
@@ -206,11 +213,33 @@ class Sazerac:
             "parameters:",
             *(f"  {n.ljust(width)}  {p}" for n, p in priors.items()),
         ]
+        for dim, values in dict(
+            contaminant_dims(self.theory, self.data).values()
+        ).items():
+            shown = ", ".join(
+                f"{v:.4g}" if isinstance(v, float) else str(v) for v in values
+            )
+            lines.append(f"  {dim}: {shown}")
         order = ordered_means(self.theory)
         if order is not None:
             vector, means = order
             lines.append(f"  ordered: {' < '.join(means)} (sampled as {vector})")
         return "\n".join(lines)
+
+    def _contaminant_status(self) -> str:
+        """Say whether the contaminants are in the model, and why."""
+        declared = self.theory.contaminants is not False
+        probability = self.data.type_probability
+        if probability is None:
+            why = "the data has no type probabilities"
+        elif not self.data.is_photometric:
+            why = "every type probability is 1"
+        elif declared:
+            n_typed = int(np.isfinite(probability).sum())
+            return f"active, {n_typed} supernovae have a type probability"
+        else:
+            return "none declared, although the data has type probabilities below 1"
+        return f"{'inactive' if declared else 'none declared'}, {why}"
 
     def __repr__(self) -> str:
         return (

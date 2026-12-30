@@ -8,7 +8,7 @@ import pytensor.tensor as pt
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from scipy import integrate, special, stats
-from synthetic import TWO_TRUTH, make_two_populations
+from synthetic import NO_TYPES, TWO_TRUTH, make_two_populations
 from test_sazerac import obs_logp, to_point
 
 from sazerac import (
@@ -287,11 +287,11 @@ def test_model_has_no_discrete_or_per_sn_parameters():
 def test_parameters_and_groups_of_two_populations():
     theory = two_theory(offset=True, fast_slope=Quadratic())
     mean = priors.Normal(0.0, 1.0)
-    listed = parameter_priors(theory, FlatLambdaCDM())
+    listed = parameter_priors(theory, FlatLambdaCDM(), NO_TYPES)
     assert listed["x1_mu_fast"] == listed["x1_mu_slow"] == mean
     assert listed["fraction"] == priors.Dirichlet()
     assert "x1_mu_ordered" not in listed
-    groups = parameter_groups(theory, FlatLambdaCDM())
+    groups = parameter_groups(theory, FlatLambdaCDM(), NO_TYPES)
     assert list(groups.items()) == [
         ("M_B", "Intrinsic SN"),
         ("sigma_int", "Intrinsic SN"),
@@ -316,7 +316,7 @@ def test_parameters_and_groups_of_two_populations():
 
 def test_shared_component_used_by_no_population_has_no_parameters():
     theory = two_theory().replace(distributions={"x1": Normal()})
-    names = parameter_priors(theory, FlatLambdaCDM())
+    names = parameter_priors(theory, FlatLambdaCDM(), NO_TYPES)
     assert "x1_mu" not in names and "x1_mu_fast" in names
 
 
@@ -325,7 +325,7 @@ def test_one_declared_population_keeps_its_suffix():
     theory = two_theory().replace(
         populations=[SNPopulation("fast", distributions={"x1": Normal()})]
     )
-    assert component_names(theory) == ("fast",)
+    assert component_names(theory, NO_TYPES) == ("fast",)
     model = Sazerac(data, theory, FlatLambdaCDM()).model
     names = set(model.named_vars)
     assert {"x1_mu_fast", "x1_sigma_fast"} <= names
@@ -354,7 +354,7 @@ def test_population_name_clash_raises():
             ],
             order_by="x1",
         )
-        parameter_priors(theory, FlatLambdaCDM())
+        parameter_priors(theory, FlatLambdaCDM(), NO_TYPES)
 
     # x1_slope_low is both the own slope of "low" and the shared low-side slope.
     with pytest.raises(ValueError, match=r"'x1_slope_low'.*'low'.*BrokenLinear"):

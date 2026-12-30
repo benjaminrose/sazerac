@@ -3,16 +3,19 @@
 import re
 import shutil
 
+import numpy as np
 import pymc as pm
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
-from synthetic import make_single_population, make_two_populations
+from synthetic import NO_TYPES, make_single_population, make_two_populations
 from test_sazerac import broken_theory, tripp
 
 from sazerac import (
     Fixed,
     FlatLambdaCDM,
+    PolynomialContaminants,
     Sazerac,
+    SNData,
     SNPopulation,
     SNTheory,
     components,
@@ -65,7 +68,7 @@ def edge_statements(source: str) -> list[tuple[str, str]]:
 
 
 def test_parameter_groups_tripp():
-    groups = parameter_groups(tripp(outliers=False), FlatLambdaCDM())
+    groups = parameter_groups(tripp(outliers=False), FlatLambdaCDM(), NO_TYPES)
     assert list(groups.items()) == [
         ("M_B", "Intrinsic SN"),
         ("sigma_int", "Intrinsic SN"),
@@ -81,7 +84,7 @@ def test_parameter_groups_tripp():
 
 def test_layout_puts_angles_with_slopes():
     s = analysis(broken_theory(None))
-    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology, s.data))
     assert layout["x1 standardization: BrokenLinear"] == [
         "x1_slope_low_angle",
         "x1_slope_low",
@@ -169,7 +172,7 @@ def test_graph_boxes_of_two_populations():
 def test_graph_boxes_the_outliers():
     s = analysis()
     names = [f"outlier_{p}" for p in ("fraction", "sigma", "x1_sigma", "c_sigma")]
-    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology, s.data))
     assert layout["Outliers"] == names
     source = s.graph().source
     boxes = dict(node_boxes(source))
@@ -177,16 +180,38 @@ def test_graph_boxes_the_outliers():
     assert {(name, "obs") for name in names} <= set(edge_statements(source))
 
 
+def test_graph_boxes_the_contaminants():
+    base = make_single_population(20, 1)
+    table = base.table
+    table["p_ia"] = np.linspace(0.0, 1.0, 20)
+    data = SNData(table, base.observables, base.covariance, type_probability="p_ia")
+    theory = tripp(contaminants=PolynomialContaminants(slopes={"x1": Linear()}))
+    s = Sazerac(data, theory, FlatLambdaCDM())
+    names = ["offset", "sigma", "scale", "x1_mu", "x1_sigma", "c_mu", "c_sigma"]
+    names = [f"contaminant_{n}" for n in (*names, "x1_slope_angle", "x1_slope")]
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology, s.data))
+    assert layout["Contaminants"] == names
+    assert "Other" not in layout
+    source = s.graph().source
+    box, plate = "cluster_Contaminants", "clustercontaminant_redshift (3)"
+    vectors = ("contaminant_offset", "contaminant_sigma")
+    boxes = dict(node_boxes(source))
+    for name in names:
+        assert boxes[name] == ((box, plate) if name in vectors else (box,))
+    used = {(n, "obs") for n in names if not n.endswith("_angle")}
+    assert used <= set(edge_statements(source))
+
+
 def test_fixed_break_has_no_break_node():
     s = analysis(broken_theory(0.0))
-    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology, s.data))
     assert "x1_break_point" not in sum(layout.values(), [])
     assert "Other" not in layout
 
 
 def test_fixed_cosmology_has_no_cosmology_box():
     s = analysis(cosmology=Fixed(AstropyFlatLambdaCDM(H0=70, Om0=0.3)))
-    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology, s.data))
     assert not any(k.startswith("Cosmology") for k in layout)
     assert "cluster_Cosmology" not in s.graph().source
 
@@ -208,7 +233,7 @@ def test_user_component_grouped_by_role():
             distributions={"x1": GraphCentered(), "c": Normal()},
             slopes={"x1": Linear(), "c": Linear()},
         )
-        groups = parameter_groups(theory, FlatLambdaCDM())
+        groups = parameter_groups(theory, FlatLambdaCDM(), NO_TYPES)
         assert groups["x1_center"] == "x1 population: GraphCentered"
         assert groups["x1_width"] == "x1 population: GraphCentered"
     finally:
@@ -219,7 +244,7 @@ def test_graph_boxes_every_node_once_by_role():
     boxes = node_boxes(analysis().graph().source)
     expected = {
         name: (f"cluster_{label}",)
-        for name, label in parameter_groups(tripp(), FlatLambdaCDM()).items()
+        for name, label in parameter_groups(tripp(), FlatLambdaCDM(), NO_TYPES).items()
     }
     expected["x1_slope_angle"] = expected["x1_slope"]
     expected["c_slope_angle"] = expected["c_slope"]
@@ -298,7 +323,7 @@ def test_var_names_keeps_only_those_nodes_and_boxes():
 
 def test_model_graph_passes_graph_attr():
     s = analysis()
-    groups = parameter_groups(s.theory, s.cosmology)
+    groups = parameter_groups(s.theory, s.cosmology, s.data)
     graph = model_graph(s.model, groups, graph_attr={"rankdir": "LR"})
     assert graph.graph_attr == {"rankdir": "LR"}
 

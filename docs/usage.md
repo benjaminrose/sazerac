@@ -120,7 +120,7 @@ The graph shows:
 - a slope with a `TanAngle` prior as two nodes, the sampled angle and the slope computed from it;
 - the data and likelihood nodes inside PyMC's plates, labeled with their dimensions;
 - a box for each role: intrinsic SN, cosmology, and each observable's population and standardization;
-- an "Outliers" box for the outlier component;
+- an "Outliers" box for the outlier component, and a "Contaminants" box if the model has contaminants;
 - with several populations, a box for each population's own parameters and a "Populations" box for the fractions and the ordered means.
 
 It does not show the latent true values, which are marginalized out of the likelihood, or the distance modulus μ(z), which is computed inside it. Fixed values are not parameters, so they do not appear either:
@@ -161,7 +161,7 @@ broken = analysis.replace(
 print(broken.summary())
 ```
 
-`slopes` and `distributions` are merged by observable, so c keeps its standardization. `populations` and `outliers` are replaced as a whole. Everything you do not replace carries over, including priors you customized. Without `name`, the new analysis keeps the original name.
+`slopes` and `distributions` are merged by observable, so c keeps its standardization. `populations`, `outliers` and `contaminants` are replaced as a whole. Everything you do not replace carries over, including priors you customized. Without `name`, the new analysis keeps the original name.
 
 To fit the new theory with every cosmology, use it in the loop above:
 
@@ -300,7 +300,7 @@ The outlier part is one broad Gaussian. Its center is fixed at the mean SN Ia ma
 
 The last three are priors on widths, which must be positive, so they are not centered on zero. They come from the Banana Split analysis ([arXiv:2601.19854](https://arxiv.org/abs/2601.19854), Table 9). Their lower limits keep the outlier part broad. Without a lower limit, a width could shrink until the outlier part describes ordinary SNe Ia, and `outlier_fraction` would lose its meaning.
 
-The fixed center treats outliers as equally likely to be too bright or too faint. That suits a sample with little contamination. Core-collapse supernovae are mostly fainter than SNe Ia, so do not rely on this component to describe a photometric sample with many of them.
+The fixed center treats outliers as equally likely to be too bright or too faint. That suits a sample with little contamination. Core-collapse supernovae are mostly fainter than SNe Ia, so for a photometric sample add [contaminants](#spectroscopic-and-photometric-samples), which describe them separately.
 
 The prior on the fraction has a mean of 1% and puts about 95% of its weight below 3%. This suits a sample of spectroscopically confirmed supernovae. For a sample with more outliers, change it with `priors=`. The width in magnitude is changed the same way, and the widths in the other observables with `widths=`:
 
@@ -329,9 +329,157 @@ no_outliers = analysis.replace(outliers=False, name="no_outliers")
 
 The populations' `fraction` still sums to 1: it describes the supernovae that are not outliers.
 
+## Spectroscopic and photometric samples
+
+In a photometric sample, a classifier decides which objects are SNe Ia, and some of them are not. Give `SNData` the column with each object's probability of being a SN Ia, and give the theory a contaminant component. This example uses twelve made-up supernovae:
+
+```python
+from sazerac import PolynomialContaminants
+
+nan = float("nan")
+photometric = SNData.from_table(
+    {
+        "z": [0.05, 0.08, 0.2, 0.3, 0.35, 0.4, 0.5, 0.55, 0.6, 0.7, 0.8, 0.9],
+        "m_B": [17.5, 18.6, 20.9, 21.8, 23.4, 22.6, 23.2, 23.4, 25.0, 24.1, 24.4, 24.8],
+        "x1": [0.2, -0.5, 0.9, 0.1, -1.4, 0.3, -0.2, 0.8, -0.9, 0.4, 0.0, 0.6],
+        "c": [0.01, -0.03, 0.05, 0.0, 0.2, -0.05, 0.02, 0.04, 0.15, 0.0, -0.02, 0.03],
+        "m_B_err": [0.1] * 12,
+        "x1_err": [0.3] * 12,
+        "c_err": [0.03] * 12,
+        "prob_ia": [nan, nan, 1.0, 0.98, 0.1, 1.0, 0.9, 1.0, 0.0, 0.7, 1.0, 0.95],
+    },
+    observables=["m_B", "x1", "c"],
+    errors={"m_B": "m_B_err", "x1": "x1_err", "c": "c_err"},
+    type_probability="prob_ia",
+)
+contaminated = analysis.replace(
+    data=photometric,
+    contaminants=PolynomialContaminants(),
+    name="photometric",
+)
+print(contaminated.summary())
+```
+
+The data decides whether the contaminants are in the model, so the same theory works for both kinds of sample:
+
+| Type probabilities | Components in the model |
+|---|---|
+| No column, or all blank | Populations and outliers. Sazerac warns if the theory has contaminants. |
+| All 1 (blanks allowed) | Populations and outliers. |
+| Some below 1 | Populations, outliers and contaminants. Without `contaminants=` in the theory, Sazerac warns that the probabilities are not used. |
+
+`summary()` lists the components in the model and says why the contaminants are or are not among them. `contaminants=False` removes them.
+
+**In a mixed sample, leave the type probability of spectroscopically confirmed supernovae blank** (NaN or masked), as for the first two above. They can then be outliers but not contaminants. Do not set it to 1: in a photometric sample a 1 is a classifier's answer, which can be wrong.
+
+### How the type probabilities are used
+
+Let q be 1 minus the type probability. The probability that an object is a contaminant, if it is not an outlier, is
+
+w = S q / (1 - q + S q)
+
+as in Kessler & Scolnic ([2017](https://arxiv.org/abs/1610.04677), Eqs. 6 and 7).
+
+- **S, the parameter `contaminant_scale`,** corrects the classifier. It multiplies the odds that an object is a contaminant: at S = 1 the probabilities are right, and above 1 there are more contaminants than the classifier says. Its prior is uniform from 0 to 10.
+- **The probability limit** says that no answer of the classifier is certain. q is kept between 0.001 and 0.999; change this with `PolynomialContaminants(probability_limit=)`. An object with type probability 1 then has a contaminant probability of about S times the limit. With a limit as large as 0.01 this can compete with the outlier fraction.
+- **A high `outlier_fraction` can point to a poor classifier.** Contaminants that the classifier confidently calls SNe Ia have so little weight in the contaminant component that the outlier component takes them.
+
+### The contaminant distribution
+
+The contaminants are standardized with the same slopes as the SNe Ia. Their residuals have a mean offset and a scatter that change with redshift, following Hlozek et al. ([2012](https://arxiv.org/abs/1111.5328)). Their x1 and c have Gaussian distributions of their own.
+
+| Parameter | Meaning | Default prior |
+|---|---|---|
+| `contaminant_offset` | Mean offset from μ(z) + `M_B` at three redshifts, in magnitudes; positive is fainter | `Normal(1, 1)` each |
+| `contaminant_sigma` | Scatter at the same redshifts, in place of `sigma_int` | `TruncatedNormal(1, 0.5, 0.2, 3)` each |
+| `contaminant_x1_mu`, `contaminant_x1_sigma` | Mean and width of x1 | `Normal(0, 1)`, `TruncatedNormal(1, 1, 0.2, 5)` |
+| `contaminant_c_mu`, `contaminant_c_sigma` | Mean and width of c | `Normal(0, 0.2)`, `TruncatedNormal(0.15, 0.15, 0.02, 1)` |
+| `contaminant_scale` | S, see above | `Uniform(0, 10)` |
+
+The offset and the log of the scatter are quadratic in redshift, through their values at the three redshifts. By default these are the lowest redshift, the 98th percentile and the midpoint of the two, computed from the objects that have a type probability. Outside them, both curves are constant at the end values, so a few very distant supernovae do not stretch them. `summary()` and the coordinate `contaminant_redshift` in the results give the three values. Set your own with `redshifts=`, for example to compare fits to different samples.
+
+**Be careful at high redshift.** Few contaminants are found there, so the prior has a large influence on the curves, and a wrong form can bias the distances. Compare fits with different `redshifts` or priors.
+
+Change the priors and distributions as in the rest of the theory:
+
+```python
+custom = contaminated.replace(
+    contaminants=PolynomialContaminants(
+        redshifts=(0.1, 0.4, 0.8),
+        priors={"offset": priors.Normal(1.5, 0.5)},
+        distributions={
+            "x1": populations.Normal(priors={"mu": priors.Normal(-0.5, 0.5)})
+        },
+        slopes={"c": Linear()},
+    ),
+    name="custom_contaminants",
+)
+```
+
+- `distributions=` adds to the defaults for x1 and c. A theory with another observable needs one for it.
+- `slopes=` gives the contaminants a slope of their own, here `contaminant_c_slope`. It is required for an observable whose slope every population declares for itself, because there is then no shared slope to use.
+- The priors on the scatter and on S must exclude negative values. Use a `HalfNormal`, `HalfCauchy` or `Beta`, or a `Uniform` or `TruncatedNormal` with a lower bound of 0 or more.
+
+### Writing another contaminant model
+
+The contaminant model can be any sum of Gaussians in magnitude, x1 and c, and every number in it can depend on redshift. Subclass `Contaminants` and write `terms`. This one has a faint and a very faint group, offsets that are linear between redshifts, and an S that changes with redshift:
+
+```python
+import numpy as np
+import pytensor.tensor as pt
+from sazerac.contaminants import Contaminants, ContaminantTerm
+from sazerac.populations import GaussianForm
+
+NODES = (0.0, 0.3, 0.6, 1.0)
+
+
+class TwoGroups(Contaminants):
+    params = {
+        "offset": priors.Normal(1.0, 1.0),
+        "sigma": priors.TruncatedNormal(0.7, 0.3, 0.2, 3.0),
+        "share": priors.Beta(4.0, 4.0),
+        "scale": priors.Uniform(0.0, 10.0),
+        "scale_slope": priors.Normal(0.0, 0.5),
+    }
+
+    def dims(self, z):
+        return {"offset": ("node", NODES)}
+
+    def terms(self, z, observables, **params):
+        basis = np.stack([np.interp(z, NODES, row) for row in np.eye(4)], axis=1)
+        offset = pt.dot(basis, params["offset"])
+        width = {"x1": 1.5, "c": 0.2}
+        true_values = {obs: GaussianForm(0.0, width[obs]) for obs in observables}
+        return [
+            ContaminantTerm(
+                weight=weight,
+                magnitude=GaussianForm(offset + extra, params["sigma"]),
+                observables=true_values,
+                standardized=True,
+            )
+            for weight, extra in ((params["share"], 0.0), (1 - params["share"], 1.5))
+        ]
+
+    def scale(self, z, **params):
+        return params["scale"] * pt.exp(params["scale_slope"] * z)
+
+
+groups = contaminated.replace(contaminants=TwoGroups(), name="two_groups")
+```
+
+- **`params`** gives each parameter's prior. Its name in the model starts with `contaminant_`, as in `contaminant_share`. A prior on a parameter called `scale` must exclude negative values.
+- **`dims`** lists the parameters that are vectors, each with the name and the coordinate values of its dimension. The others are scalars. Leave it out if there are none.
+- **`terms`** returns one `ContaminantTerm` per Gaussian. `z` is a NumPy array with the redshifts of the objects that have a type probability, and it is the same in every call. Each number in a term is one value for all objects or one per object.
+  - `weight`: the weights must be positive and sum to 1. Sazerac checks this only when none of them depends on a parameter.
+  - `magnitude`: the mean relative to μ(z) + `M_B`, and the scatter, which replaces `sigma_int`.
+  - `observables`: the distribution of the true value of every observable in the theory.
+  - `standardized`: whether those true values shift the magnitude, with the slopes of the SNe Ia.
+- **`scale`** returns S. Leave it out to use the parameter `scale` as a constant.
+- **Write the math with operators and PyTensor functions** (`pt.exp`, not `np.exp`) wherever a parameter is involved. Sazerac uses the same functions for the likelihood and for predictive draws, so there is nothing else to write. They must be smooth in the parameters.
+
 ## Predictive draws
 
-Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. They include outliers, at the fitted fraction. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
+Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. They include outliers, at the fitted fraction, and contaminants, at each supernova's fitted probability. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
 
 ## Performance
 
@@ -339,7 +487,7 @@ Each SN's likelihood is marginalized over its latent true values. Linear standar
 
 Two `BrokenLinear` standardizations in one model (for example on both x1 and c) are comparatively slow. The second break is integrated numerically on both sides of the first, so one log-likelihood-and-gradient evaluation at 15,000 SNe takes about 1.35 s on an Apple M2 Pro. That is about 40 times a model with one `BrokenLinear` (33 ms) and about 55 times an all-linear one (25 ms). Sazerac emits a `sazerac.diagnostics.PerformanceWarning` when it builds such a model.
 
-The likelihood is evaluated once for each population and once for the outliers, so the cost grows with the number of populations. Outliers double the sampling time of a model with one population and linear standardizations. With several populations the warning names the slow ones.
+The likelihood is evaluated once for each population, once for the outliers and once for the contaminants, so the cost grows with the number of populations. Outliers double the sampling time of a model with one population and linear standardizations. With several populations the warning names the slow ones.
 
 These times are for models without outliers:
 

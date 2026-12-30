@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `PolynomialContaminants` (`SNTheory(contaminants=)`): misclassified transients in a photometric sample, weighted by each supernova's type probability with a fitted `contaminant_scale`. Their mean offset and scatter are quadratic in redshift. `SNData(type_probability=)` names the column; spectroscopic data leaves the component out. `Sazerac` warns when type probabilities are not used, or contaminants have none (usage guide, "Spectroscopic and photometric samples").
+- `contaminants.Contaminants` and `ContaminantTerm`: the interface for another contaminant model, a sum of Gaussians that can depend on redshift; `contaminants.contaminant_weight` and `builder.contaminant_dims`.
 - `Outliers` (`sazerac.contaminants`): a broad component for objects that no population describes, with a fitted `outlier_fraction` (prior mean 1%) and fitted widths in magnitude, x1 and c. `Outliers(widths=, priors=)` changes its priors and `outliers=False` removes it (usage guide, "Outliers").
 - `priors.Beta`, `Component.parse_settings`, and `benchmarks/single_population.py --theory linear_outliers`.
 - Several SN Ia populations in one model: each SN's likelihood is summed over the populations, weighted by their `fraction` (`SNTheory(fractions=)`, default `priors.Dirichlet(1.0)`). `order_by="x1"` keeps populations of the same form apart by the order of their means; `identified_by_priors=True` leaves that to your priors; building fails if neither is given (usage guide, "Keeping populations apart"). `SNPopulation(magnitude_offset=)` lets a population differ in absolute magnitude.
@@ -43,6 +45,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The default model now includes outliers, so results change and take longer to sample. Use `SNTheory(outliers=False)` or `replace(outliers=False)` for the previous model. A theory with an observable other than x1 and c needs a width for it. Theory specs have the new key `outliers`, the component or `false`.
+- `builder.parameter_priors`, `parameter_groups` and `component_names` take the data as well, and `component_logps` the redshifts and type probabilities. Theory specs have the new key `contaminants`, the component or `false`.
 - Population names must be valid Python identifiers and not `outlier` or `contaminant`. Theory specs have the new keys `fractions`, `order_by` and `identified_by_priors`, and population specs `magnitude_offset`.
 - `Sazerac` inputs (`data`, `theory`, `cosmology`, `name`) and `model` are read-only. Reassigning one used to leave the model unchanged while `summary()` and the spec saved with results described the new input; build a new `Sazerac` instead (usage guide, "Building a variant of an analysis").
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.

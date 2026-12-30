@@ -65,7 +65,7 @@ def test_mixture_options_roundtrip():
 
 
 @pytest.mark.parametrize(
-    "key", ["fractions", "order_by", "identified_by_priors", "outliers"]
+    "key", ["fractions", "order_by", "identified_by_priors", "outliers", "contaminants"]
 )
 def test_missing_mixture_key_raises(key):
     spec = model_to_spec(tripp(), FlatLambdaCDM())
