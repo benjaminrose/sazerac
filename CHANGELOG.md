@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Several SN Ia populations in one model: each SN's likelihood is summed over the populations, weighted by their `fraction` (`SNTheory(fractions=)`, default `priors.Dirichlet(1.0)`). `order_by="x1"` keeps populations of the same form apart by the order of their means; `identified_by_priors=True` leaves that to your priors; building fails if neither is given (usage guide, "Keeping populations apart"). `SNPopulation(magnitude_offset=)` lets a population differ in absolute magnitude.
+- `populations.GaussianMixtureForm`: a population's distribution can be a sum of Gaussians, with nothing sampled per supernova; the cost grows as the product of the term counts (usage guide, "A population that is not one Gaussian").
 - `priors.TruncatedNormal`, `priors.Dirichlet` and `priors.ordered_normal`; `builder.component_logps`, `component_names` and `ordered_means`; `Population.location`, which names the mean parameter.
 - The model graph boxes each population's own parameters, and the fractions with the ordered means; `graph_layout` also places array nodes that have a group.
 - `benchmarks/single_population.py --theory two_populations`.
