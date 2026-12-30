@@ -312,7 +312,7 @@ more_outliers = analysis.replace(
 )
 ```
 
-Widths you do not give keep their defaults. Only x1 and c have one, so a theory with another observable needs a width for it. Sazerac raises an error that names the observable. A prior on the fraction must stay between 0 and 1.
+Widths you do not give keep their defaults. Only x1 and c have one, so a theory with another observable needs a width for it. Sazerac raises an error that names the observable. The prior on the fraction must be a `Beta`, or a `Uniform` or `TruncatedNormal` with both bounds between 0 and 1.
 
 To fit without outliers, use `outliers=False`:
 

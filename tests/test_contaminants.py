@@ -19,12 +19,18 @@ from test_mixtures import (
     OFFSET,
     SLOPES,
     TRUTH,
+    Bimodal,
+    gaussians,
+    mixture_values,
     one_theory,
     one_values,
     scipy_term,
     two_theory,
     two_values,
 )
+from test_quadrature import X1_CURV, quadratic_x1_reference
+from test_quadrature import theory as slopes_theory
+from test_quadrature import values as quadrature_values
 from test_sazerac import (
     broken_reference,
     broken_theory,
@@ -195,6 +201,46 @@ def test_broken_linear_slope_with_outliers_matches_numerical_integral():
     )
 
 
+def test_quadratic_slope_with_outliers_matches_numerical_integral():
+    data = correlated(make_single_population(12, seed=6))
+    theory = with_outliers(slopes_theory(Quadratic(), Linear()))
+    model = Sazerac(data, theory, FlatLambdaCDM()).model
+    terms = [np.log1p(-F) + quadratic_x1_reference(data), outlier_term(data)]
+    np.testing.assert_allclose(
+        obs_logp(model, quadrature_values(x1_curvature=X1_CURV, **OUTLIERS)),
+        special.logsumexp(terms, axis=0),
+        rtol=0,
+        atol=1e-6,
+    )
+
+
+def test_mixture_form_with_outliers_matches_scipy():
+    data = correlated(make_two_populations(20, seed=7))
+    theory = with_outliers(one_theory(Linear())).replace(
+        distributions={"x1": Bimodal()}
+    )
+    model = Sazerac(data, theory, FlatLambdaCDM()).model
+    got = obs_logp(model, mixture_values("x1", c_mu=C[0], **OUTLIERS))
+    terms = [
+        scipy_term(data, (1 - F) * w, 0.0, SLOPES, (mean, sd), C)
+        for w, mean, sd in gaussians("x1")
+    ]
+    terms.append(outlier_term(data))
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+@pytest.mark.parametrize("logit", [-30.0, 30.0])
+def test_extreme_fractions_are_finite(logit):
+    data = correlated(make_two_populations(10, seed=8))
+    model = Sazerac(data, with_outliers(one_theory(Linear())), FlatLambdaCDM()).model
+    point = to_point(model, one_values("fast", **OUTLIERS))
+    name = model.rvs_to_values[model["outlier_fraction"]].name
+    assert name == "outlier_fraction_logodds__"
+    point[name] = np.asarray(logit)
+    assert np.isfinite(model.compile_logp()(point))
+    assert np.all(np.isfinite(model.compile_dlogp()(point)))
+
+
 def test_intrinsic_dispersion_is_not_in_the_outlier_term():
     data = correlated(make_two_populations(6, seed=3))
     theory = with_outliers(one_theory(Linear()))
@@ -280,6 +326,9 @@ def test_observable_without_a_width_raises():
     with pytest.raises(ValueError, match="'s'") as error:
         SNTheory(distributions=distributions)
     assert "widths={'s': " in str(error.value)
+    # A misspelled observable ends up here too.
+    with pytest.raises(ValueError, match=r"'X1'.*spelling.*\['x1', 'c'\]"):
+        SNTheory(distributions={"X1": Normal(), "c": Normal()})
     theory = SNTheory(
         distributions=distributions, outliers=Outliers(widths={"s": WIDTH})
     )
@@ -301,6 +350,67 @@ def test_width_for_an_unused_observable_raises():
         SNTheory(distributions={"x1": Normal()}, outliers=Outliers(widths={"c": WIDTH}))
     with pytest.raises(ValueError, match=r"'m_B'.*priors=\{'sigma': "):
         SNTheory(outliers=Outliers(widths={"m_B": WIDTH}))
+
+
+def test_unused_width_equal_to_its_default_is_ignored():
+    default = Outliers().widths["c"]
+    theory = SNTheory(
+        distributions={"x1": Normal()}, outliers=Outliers(widths={"c": default})
+    )
+    assert list(theory.outlier_widths()) == ["x1"]
+
+
+def test_theory_rebuilt_from_its_spec_can_drop_its_populations():
+    # x1 is declared only in the populations, so it goes when they do.
+    theory = SNTheory(
+        distributions={"c": Normal()},
+        slopes={"c": Linear()},
+        populations=two_theory().populations,
+        order_by="x1",
+    )
+    rebuilt = SNTheory.from_spec(json.loads(json.dumps(theory.to_spec())))
+    assert "x1" in rebuilt.outlier_widths()
+    one = rebuilt.replace(populations=())
+    assert one.standardized_observables() == ("c",)
+    assert one.to_spec() == theory.replace(populations=()).to_spec()
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        priors.Beta(2.0, 5.0),
+        priors.Uniform(0.0, 1.0),
+        priors.Uniform(0.0, 0.1),
+        priors.TruncatedNormal(0.02, 0.01, 0.0, 1.0),
+    ],
+)
+def test_fraction_priors_within_zero_and_one_are_accepted(prior):
+    outliers = Outliers(priors={"fraction": prior})
+    rebuilt = components.from_spec("outliers", outliers.to_spec())
+    assert rebuilt.resolved_priors()["fraction"] == prior
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [
+        priors.HalfNormal(0.01),
+        priors.Normal(0.01, 0.001),
+        priors.Uniform(0.0, 1.5),
+        priors.Uniform(-0.1, 0.5),
+        priors.TruncatedNormal(0.02, 0.01, 0.0, 1.1),
+        priors.TruncatedNormal(0.02, 0.01, -0.1, 1.0),
+        priors.Dirichlet(),
+    ],
+)
+def test_other_fraction_priors_raise(prior):
+    name = type(prior).__name__
+    message = rf"fraction.*{name}\(.*Beta.*Uniform.*TruncatedNormal.*\[0, 1\]"
+    with pytest.raises(ValueError, match=message):
+        Outliers(priors={"fraction": prior})
+    spec = with_outliers(one_theory(Linear())).to_spec()
+    spec["outliers"]["priors"]["fraction"] = prior.to_spec()
+    with pytest.raises(ValueError, match=message):
+        SNTheory.from_spec(spec)
 
 
 def test_parameter_name_clash_with_outliers_raises():

@@ -8,18 +8,17 @@ from typing import Any, ClassVar
 
 from sazerac import priors as _priors
 from sazerac.components import Component
-from sazerac.priors import Beta, Prior, TruncatedNormal
+from sazerac.priors import Beta, Prior, TruncatedNormal, Uniform
 
 __all__ = ["Outliers"]
 
 
 class Outliers(Component):
-    """Bright or faint objects that no population describes, as one broad Gaussian.
+    """Objects that no population describes, as one broad, unstandardized Gaussian
+    around the mean SN Ia magnitude and zero for every other observable.
 
-    It is centered on the mean SN Ia magnitude and on zero for every other observable,
-    without standardization. ``widths`` are the priors on its standard deviation in
-    those observables, added to the defaults for x1 and c; ``sigma`` is the width in
-    magnitude.
+    ``widths`` are the priors on its standard deviation in those observables, added to
+    the defaults for x1 and c; the prior ``sigma`` is for its width in magnitude.
     """
 
     kind = "outliers"
@@ -41,6 +40,7 @@ class Outliers(Component):
         priors: Mapping[str, Prior] | None = None,
     ) -> None:
         super().__init__(priors)
+        _check_fraction(self.resolved_priors()["fraction"])
         self._widths = dict(widths or {})
         for obs, prior in self._widths.items():
             if not isinstance(prior, Prior):
@@ -58,13 +58,18 @@ class Outliers(Component):
         self, magnitude: str, observables: tuple[str, ...]
     ) -> dict[str, Prior]:
         """Return the width priors of a theory's observables, raising if one is missing
-        or if a given width is for an observable that the theory does not use."""
+        or if one that differs from its default is for an unused observable."""
         if magnitude in self._widths:
             raise ValueError(
                 f"Outliers has a width for the magnitude {magnitude!r}; set that one "
                 "with priors={'sigma': ...}"
             )
-        unused = [obs for obs in self._widths if obs not in observables]
+        # An unused default is harmless, and a spec lists the defaults it used.
+        unused = [
+            obs
+            for obs, prior in self._widths.items()
+            if obs not in observables and prior != self.default_widths.get(obs)
+        ]
         if unused:
             raise ValueError(
                 f"Outliers has a width for {unused}, which the theory does not use; "
@@ -75,8 +80,10 @@ class Outliers(Component):
         if missing:
             example = ", ".join(f"{obs!r}: priors.HalfNormal(...)" for obs in missing)
             raise ValueError(
-                f"The outlier component has no default width for {missing}; give a "
-                f"prior with outliers=Outliers(widths={{{example}}}), or remove the "
+                f"The outlier component has no default width for {missing}. Check the "
+                f"spelling: the observables with a default are "
+                f"{list(self.default_widths)}. For another observable, give a prior "
+                f"with outliers=Outliers(widths={{{example}}}), or remove the "
                 "component with outliers=False"
             )
         return {obs: widths[obs] for obs in observables}
@@ -94,3 +101,19 @@ class Outliers(Component):
                 raise ValueError("'widths' in outliers spec must be a mapping")
             out["widths"] = {k: _priors.from_spec(v) for k, v in out["widths"].items()}
         return out
+
+
+def _check_fraction(prior: Prior) -> None:
+    """Raise unless the prior on the outlier fraction stays within 0 and 1."""
+    if isinstance(prior, Beta):
+        return
+    if (
+        isinstance(prior, (Uniform, TruncatedNormal))
+        and prior.lower >= 0
+        and prior.upper <= 1
+    ):
+        return
+    raise ValueError(
+        f"The prior on the outlier fraction cannot be {prior}; use a Beta, or a "
+        "Uniform or TruncatedNormal with both bounds in [0, 1]"
+    )
