@@ -289,14 +289,18 @@ peaks = theory.replace(
 
 Every model has an outlier component unless you remove it. It describes the few objects, too bright or too faint, that no SN Ia population explains, so that they do not bias the other parameters. Each supernova's likelihood is a weighted sum: 1 - f times the SN Ia part, plus f times the outlier part, where f is the fitted `outlier_fraction`. No supernova is labeled or removed.
 
-The outlier part is one broad Gaussian. Its center is the mean SN Ia magnitude, μ(z) + `M_B`, with x1 = 0 and c = 0. It has no standardization and no correlation between observables beyond the measurement covariance. The magnitude width replaces the intrinsic dispersion `sigma_int`. These are its parameters:
+The outlier part is one broad Gaussian. Its center is fixed at the mean SN Ia magnitude, μ(z) + `M_B`, with x1 = 0 and c = 0; only its widths are fitted. It has no standardization and no correlation between observables beyond the measurement covariance. The magnitude width replaces the intrinsic dispersion `sigma_int`. These are its parameters:
 
 | Parameter | Meaning | Default prior |
 |---|---|---|
 | `outlier_fraction` | Fraction of objects that are outliers | `Beta(1, 99)` |
-| `outlier_sigma` | Width in magnitude | `TruncatedNormal(0.5, 0.5, 0.2, 2)` |
+| `outlier_sigma` | Width (standard deviation) in magnitude | `TruncatedNormal(0.5, 0.5, 0.2, 2)` |
 | `outlier_x1_sigma` | Width in x1 | `TruncatedNormal(3, 3, 1, 10)` |
 | `outlier_c_sigma` | Width in c | `TruncatedNormal(0.5, 0.5, 0.1, 1)` |
+
+The last three are priors on widths, which must be positive, so they are not centered on zero. They come from the Banana Split analysis ([arXiv:2601.19854](https://arxiv.org/abs/2601.19854), Table 9). Their lower limits keep the outlier part broad. Without a lower limit, a width could shrink until the outlier part describes ordinary SNe Ia, and `outlier_fraction` would lose its meaning.
+
+The fixed center treats outliers as equally likely to be too bright or too faint. That suits a sample with little contamination. Core-collapse supernovae are mostly fainter than SNe Ia, so do not rely on this component to describe a photometric sample with many of them.
 
 The prior on the fraction has a mean of 1% and puts about 95% of its weight below 3%. This suits a sample of spectroscopically confirmed supernovae. For a sample with more outliers, change it with `priors=`. The width in magnitude is changed the same way, and the widths in the other observables with `widths=`:
 
@@ -305,7 +309,10 @@ from sazerac import Outliers
 
 more_outliers = analysis.replace(
     outliers=Outliers(
-        priors={"fraction": priors.Beta(1, 19), "sigma": priors.HalfNormal(1.0)},
+        priors={
+            "fraction": priors.Beta(1, 19),
+            "sigma": priors.TruncatedNormal(1.0, 1.0, 0.2, 3.0),
+        },
         widths={"x1": priors.TruncatedNormal(2.0, 1.0, 0.5, 5.0)},
     ),
     name="more_outliers",
