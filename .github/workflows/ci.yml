@@ -26,7 +26,7 @@ jobs:
       - run: uv sync --locked --extra dev --extra docs
         env:
           UV_PYTHON: ${{ matrix.python-version }}
-      - run: make check PYTEST_ARGS='-m "not slow"'
+      - run: make check PYTEST_ARGS='-n 4 -m "not slow"'
         env:
           UV_PYTHON: ${{ matrix.python-version }}
 

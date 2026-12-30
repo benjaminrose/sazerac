@@ -2,13 +2,14 @@
 
 import numpy as np
 import pymc as pm
+import pytensor
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from pymc.model_graph import ModelGraph
 from synthetic import TRUTH, make_single_population
 from test_sazerac import tripp
 
-from sazerac import FlatLambdaCDM, SNData, SNTheory
+from sazerac import FlatLambdaCDM, SNData, SNTheory, components
 from sazerac.builder import build_model
 from sazerac.populations import Normal
 from sazerac.standardizations import (
@@ -173,3 +174,20 @@ def test_obs_draws_follow_nonlinear_shift(
     error = np.hypot(variance_error(draws), variance_error(reference))
     assert np.all(np.abs(draws.var(axis=0) - reference.var(axis=0)) < 5 * error)
     assert_independent(draws)
+
+
+def test_numba_draws_with_component_defined_in_function():
+    snapshot = components._snapshot_registry()
+    try:
+
+        class Local(Normal):
+            pass
+
+        theory = tripp().replace(distributions={"x1": Local()})
+        model = build_model(make_single_population(20, 1), theory, FlatLambdaCDM())
+        with pytensor.config.change_flags(mode="NUMBA"):
+            draws = pm.draw(model["obs"], random_seed=1)
+        assert draws.shape == (20,)
+        assert components._REGISTRY[("population", "Local")] is Local
+    finally:
+        components._restore_registry(snapshot)

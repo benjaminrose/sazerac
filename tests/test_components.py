@@ -1,5 +1,8 @@
+import base64
+import subprocess
 import sys
 
+import cloudpickle
 import numpy as np
 import pytest
 
@@ -239,3 +242,78 @@ def test_user_subclass_of_builtin_roundtrips(tmp_path, monkeypatch):
     assert spec["type"] == "userpkg:MyNormal"
     assert components.from_spec("population", spec).to_spec() == spec
     assert "MyNormal" in components.registered("population")
+
+
+COMPONENT_BODY = """
+    params = {"mu": priors.Normal(0.0, 1.0)}
+    def form(self, **params):
+        return populations.GaussianForm(mean=params["mu"], sigma=1.0)
+    def draw(self, rng, size, **params):
+        return rng.normal(params["mu"], 1.0, size)
+"""
+
+
+def _script_class(statement):
+    """Define a population at the top level of a script, where cloudpickle copies it."""
+    namespace = {"__name__": "__main__", "populations": populations, "priors": priors}
+    exec(statement + COMPONENT_BODY, namespace)
+    return next(v for v in namespace.values() if isinstance(v, type))
+
+
+def _local_class():
+    class Loc(populations.Normal):
+        pass
+
+    return Loc
+
+
+@pytest.mark.parametrize(
+    "define, name",
+    [
+        (_local_class, "Loc"),
+        (lambda: _script_class("class Loc(populations.Population):"), "Loc"),
+        (
+            lambda: _script_class("class Normal(populations.Population, name='mine'):"),
+            "mine",
+        ),
+    ],
+    ids=["in-function", "script-top-level", "name-keyword"],
+)
+def test_cloudpickle_rebuild_leaves_registry_unchanged(define, name):
+    cls = define()
+    before = components._snapshot_registry()
+    assert before[("population", name)] is cls
+    rebuilt = cloudpickle.loads(cloudpickle.dumps(cls()))
+    assert type(rebuilt) is cls
+    assert components._snapshot_registry() == before
+    spec = {"type": name, "priors": {}}
+    assert type(components.from_spec("population", spec)) is cls
+
+
+def test_cloudpickle_loads_named_component_in_new_process():
+    cls = _script_class("class Normal(populations.Population, name='mine'):")
+    payload = base64.b64encode(cloudpickle.dumps(cls())).decode()
+    code = (
+        "import base64, pickle\n"
+        "from sazerac import components, populations\n"
+        f"loaded = pickle.loads(base64.b64decode({payload!r}))\n"
+        "assert loaded._name == 'mine'\n"
+        "assert loaded.form(mu=0.5).mean == 0.5\n"
+        "assert components._REGISTRY[('population', 'Normal')] is populations.Normal\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_different_class_with_same_name_still_raises_after_rebuild():
+    cls = _local_class()
+    cloudpickle.loads(cloudpickle.dumps(cls))
+    # An empty top-level class resembles the skeleton that cloudpickle creates.
+    with pytest.raises(ValueError, match="already registered"):
+        exec(
+            "class Loc(Normal): pass",
+            {"__name__": "__main__", "Normal": populations.Normal},
+        )
+    assert components._REGISTRY[("population", "Loc")] is cls

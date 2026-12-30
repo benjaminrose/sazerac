@@ -49,9 +49,11 @@ All notable changes to this project are documented here. The format follows
 - `uv.lock` updates: astropy 8.0.3, scipy 1.18.1, click 8.5.1, pytest 9.2.0, pytest-xdist 3.9.0.
 - `SNData`, `SNTheory` and `Sazerac` are rewritten: the old column-name `SNData` wrapper, list-based `SNTheory` and model combiner are replaced by the forms above.
 - Dependabot opens one pull request per week for all `uv.lock` and GitHub Actions updates instead of one per package.
+- CI runs the tests on 4 workers (`pytest -n 4`).
 
 ### Fixed
 
+- Drawing `obs` with a component class defined inside a function, or declared with `name=`, no longer fails under numba with "already registered". Unpickling a component no longer changes the registry; it used to replace a script's own class with an empty copy.
 - `make check` lints `benchmarks/` again, and the README again says population mixtures are planned (both were lost in a merge).
 
 ### Removed

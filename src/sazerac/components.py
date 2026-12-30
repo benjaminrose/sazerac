@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import sys
 from abc import ABC
 from collections.abc import Mapping
+from types import FrameType
 from typing import Any, ClassVar
 
 import numpy as np
@@ -34,6 +36,19 @@ def _path(cls: type) -> str:
     return f"{cls.__module__}:{cls.__qualname__}"
 
 
+def _is_cloudpickle_rebuild() -> bool:
+    """Tell whether the class being created is cloudpickle's empty copy of another."""
+    # The copy has no attributes yet and has lost its qualified name and ``name=``, so
+    # it looks like an ordinary empty class; only its creator identifies it. Pickles
+    # refer to that function by name, and numba's bundled cloudpickle uses the same one.
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == "_make_skeleton_class":
+            return True
+        frame = frame.f_back
+    return False
+
+
 class Component(ABC):
     """A named model component with default priors that instances may override."""
 
@@ -49,6 +64,9 @@ class Component(ABC):
         super().__init_subclass__(**kwargs)
         cls._abstract = abstract
         if abstract or getattr(cls, "kind", None) is None:
+            return
+        # Only the original registers; cloudpickle copies its ``_name`` afterwards.
+        if _is_cloudpickle_rebuild():
             return
         cls._name = name or cls.__name__
         key = (cls.kind, cls._name)
