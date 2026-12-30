@@ -8,6 +8,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import product
 from typing import Any
 
 import numpy as np
@@ -21,7 +22,7 @@ from pytensor.tensor.linalg import cholesky, solve_triangular
 from sazerac.components import Component
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import PerformanceWarning
-from sazerac.populations import GaussianForm, Population
+from sazerac.populations import GaussianForm, GaussianMixtureForm, Population
 from sazerac.priors import Normal, Prior, TanAngle, ordered_normal
 from sazerac.quadrature import gauss_hermite
 from sazerac.sndata import SNData
@@ -554,7 +555,7 @@ _SLOW_KINKS = (
 _SLOW_NOTE = (
     "about 1.35 s per call at 15,000 SNe on an Apple M2 Pro, about 40x a model with "
     "one broken-linear standardization (33 ms) and about 55x an all-linear one (25 ms),"
-    " for each such population."
+    " for each such population and each of its Gaussian terms."
 )
 
 
@@ -582,33 +583,63 @@ def _warn_if_slow(theory: SNTheory, latents: Mapping[str, Sequence[Latent]]) -> 
         )
 
 
-def _latents(
+def _terms(
     theory: SNTheory, population: str, params: Mapping[str, Any]
-) -> list[Latent]:
-    """Return a population's latent true values, one per standardized observable."""
-    out = []
+) -> list[tuple[Any, list[Latent]]]:
+    """Return a population's Gaussian terms as (log weight, latents), one latent per
+    standardized observable; the log weight is None without a mixture form."""
+    per_observable = []
     for obs, (distribution, standardization) in _parts(theory, population).items():
         assert isinstance(distribution.component, Population)
         form = distribution.component.form(
             **{p: params[n] for p, n in distribution.names.items()}
         )
-        if not isinstance(form, GaussianForm):
+        if isinstance(form, GaussianForm):
+            gaussians = [(None, form.mean, form.sigma)]
+        elif isinstance(form, GaussianMixtureForm):
+            gaussians = [
+                (pt.log(pt.as_tensor(w, dtype="float64")), mean, sigma)
+                for w, mean, sigma in zip(
+                    form.weights, form.means, form.sigmas, strict=True
+                )
+            ]
+        else:
             raise NotImplementedError(
                 f"Population for {obs!r} returned {type(form).__name__}; "
-                "only GaussianForm is supported"
+                "only GaussianForm and GaussianMixtureForm are supported"
             )
-        mean = pt.as_tensor(form.mean, dtype="float64")
-        sigma = pt.as_tensor(form.sigma, dtype="float64")
-        if standardization is None:
-            out.append(Latent(mean, sigma, LinearShift(0.0)))
-            continue
-        std = standardization.component
-        assert isinstance(std, Standardization)
-        own = {p: params[n] for p, n in standardization.names.items()}
-        magnitude = partial(std.magnitude_shift, **own)
-        kinks = tuple(std.kinks(**own))
-        out.append(Latent(mean, sigma, std.marginal_form(**own), magnitude, kinks))
-    return out
+        shift: LinearShift | BrokenLinearShift | None = LinearShift(0.0)
+        magnitude: Callable[[Any], Any] | None = None
+        kinks: tuple[Any, ...] = ()
+        if standardization is not None:
+            std = standardization.component
+            assert isinstance(std, Standardization)
+            own = {p: params[n] for p, n in standardization.names.items()}
+            shift = std.marginal_form(**own)
+            magnitude = partial(std.magnitude_shift, **own)
+            kinks = tuple(std.kinks(**own))
+        per_observable.append(
+            [
+                (
+                    log_weight,
+                    Latent(
+                        pt.as_tensor(mean, dtype="float64"),
+                        pt.as_tensor(sigma, dtype="float64"),
+                        shift,
+                        magnitude,
+                        kinks,
+                    ),
+                )
+                for log_weight, mean, sigma in gaussians
+            ]
+        )
+    terms: list[tuple[Any, list[Latent]]] = []
+    for choice in product(*per_observable):
+        logs: list[Any] = [
+            log_weight for log_weight, _ in choice if log_weight is not None
+        ]
+        terms.append((sum(logs) if logs else None, [lat for _, lat in choice]))
+    return terms
 
 
 def component_logps(
@@ -625,20 +656,22 @@ def component_logps(
     parameter names to values, and ``offset`` is mu(z) + M_B.
     """
     names = component_names(theory)
-    terms = []
+    columns = []
     for name in names:
         shift = params.get(f"M_B_offset_{name}")
-        terms.append(
-            marginal_logp(
-                o,
-                cov,
-                offset if shift is None else offset + shift,
-                params["sigma_int"],
-                _latents(theory, name, params),
-                n_quadrature,
+        total = offset if shift is None else offset + shift
+        values = []
+        for log_weight, latents in _terms(theory, name, params):
+            value = marginal_logp(
+                o, cov, total, params["sigma_int"], latents, n_quadrature
             )
+            values.append(value if log_weight is None else value + log_weight)
+        columns.append(
+            values[0]
+            if len(values) == 1
+            else pt.logsumexp(pt.stack(values, axis=1), axis=1)
         )
-    out = pt.stack(terms, axis=1)
+    out = pt.stack(columns, axis=1)
     return out if len(names) == 1 else out + pt.log(params["fraction"])
 
 
@@ -708,7 +741,8 @@ def build_model(
     with pm.Model(coords=coords) as model:
         observations = pm.Data("observations", values, dims=("sn", "observable"))
         params = _create_parameters(theory, cosmology)
-        _warn_if_slow(theory, {c: _latents(theory, c, params) for c in components})
+        # Kinks and closed forms are the same in every Gaussian term, so one will do.
+        _warn_if_slow(theory, {c: _terms(theory, c, params)[0][1] for c in components})
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}
         offset = cosmology.distmod(data.z, **cosmo) + params["M_B"]

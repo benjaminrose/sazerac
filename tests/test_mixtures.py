@@ -4,9 +4,10 @@ import warnings
 
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 import pytest
 from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
-from scipy import special, stats
+from scipy import integrate, special, stats
 from synthetic import TWO_TRUTH, make_two_populations
 from test_sazerac import obs_logp, to_point
 
@@ -17,11 +18,12 @@ from sazerac import (
     SNData,
     SNPopulation,
     SNTheory,
+    components,
     priors,
 )
 from sazerac.builder import component_names, parameter_groups, parameter_priors
 from sazerac.diagnostics import PerformanceWarning, check_convergence
-from sazerac.populations import Normal
+from sazerac.populations import GaussianMixtureForm, Normal, Population
 from sazerac.standardizations import BrokenLinear, Linear, Quadratic, Standardization
 
 # A CustomDist's Python ``random`` cannot be compiled by numba; PyTensor says so.
@@ -455,6 +457,339 @@ def test_predictive_shapes():
     ):
         assert draws.shape == (1, 50, 20)
         assert np.isfinite(draws).all()
+
+
+# Fixed weights and width ratio of the test mixture: unequal, like its means.
+WEIGHT = 0.3
+RATIO = 1.6
+GAPS = {"x1": 1.5, "c": 0.12}
+
+
+# Module level, so that numba's pickling of ``random`` finds the classes by reference
+# (a class local to a function is rebuilt and registered twice); then unregistered.
+_registry = components._snapshot_registry()
+
+
+class Bimodal(Population):
+    params = {
+        "mu": priors.Normal(0.0, 1.0),
+        "sigma": priors.HalfNormal(1.0),
+        "gap": priors.HalfNormal(1.0),
+    }
+
+    def weight(self, params):
+        return WEIGHT
+
+    def form(self, **params):
+        w, mu, sigma = self.weight(params), params["mu"], params["sigma"]
+        return GaussianMixtureForm(
+            weights=(w, 1 - w),
+            means=(mu, mu + params["gap"]),
+            sigmas=(sigma, RATIO * sigma),
+        )
+
+    def draw(self, rng, size, **params):
+        first = rng.random(size) < self.weight(params)
+        mean = np.where(first, params["mu"], params["mu"] + params["gap"])
+        sd = np.where(first, 1.0, RATIO) * params["sigma"]
+        return rng.normal(mean, sd, size)
+
+
+class FreeWeight(Bimodal):
+    params = Bimodal.params | {"w": priors.Uniform(0.0, 1.0)}
+
+    def weight(self, params):
+        return params["w"]
+
+
+class OneTerm(Population):
+    params = dict(Normal.params)
+
+    def form(self, **params):
+        return GaussianMixtureForm([1.0], [params["mu"]], [params["sigma"]])
+
+    def draw(self, rng, size, **params):
+        return rng.normal(params["mu"], params["sigma"], size)
+
+
+components._restore_registry(_registry)
+
+
+def gaussians(obs: str, w: float = WEIGHT) -> list[tuple[float, float, float]]:
+    """(weight, mean, sd) of the test mixture at TRUTH's x1 or c values."""
+    mu = TRUTH["x1_mu_fast" if obs == "x1" else "c_mu"]
+    sd = TRUTH["x1_sigma_fast" if obs == "x1" else "c_sigma"]
+    return [(w, mu, sd), (1 - w, mu + GAPS[obs], RATIO * sd)]
+
+
+def mixture_values(*mixed: str, **overrides: float) -> dict[str, float]:
+    """One-population values with the test mixture on the ``mixed`` observables."""
+    values = one_values("fast") | {f"{obs}_gap": GAPS[obs] for obs in mixed}
+    return values | overrides
+
+
+SLOPES = (TRUTH["x1_slope"], TRUTH["c_slope"])
+C = (TRUTH["c_mu"], TRUTH["c_sigma"])
+
+
+def test_x1_mixture_matches_scipy():
+    data = make_two_populations(20, seed=1)
+    theory = one_theory(Linear()).replace(distributions={"x1": Bimodal()})
+    got = obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, mixture_values("x1"))
+    terms = [
+        scipy_term(data, w, 0.0, SLOPES, (mean, sd), C)
+        for w, mean, sd in gaussians("x1")
+    ]
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+def test_x1_and_c_mixtures_give_the_four_term_product():
+    data = make_two_populations(20, seed=2)
+    theory = one_theory(Linear()).replace(
+        distributions={"x1": Bimodal(), "c": Bimodal()}
+    )
+    got = obs_logp(
+        Sazerac(data, theory, FlatLambdaCDM()).model, mixture_values("x1", "c")
+    )
+    terms = [
+        scipy_term(data, w1 * w2, 0.0, SLOPES, (m1, s1), (m2, s2))
+        for w1, m1, s1 in gaussians("x1")
+        for w2, m2, s2 in gaussians("c")
+    ]
+    assert got.shape == (20,)
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+def test_one_term_mixture_equals_gaussian_form():
+    data = make_two_populations(20, seed=3)
+    theory = one_theory(Linear()).replace(
+        distributions={"x1": OneTerm(), "c": OneTerm()}
+    )
+    got = obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, one_values("fast"))
+    expected = scipy_term(
+        data, 1.0, 0.0, SLOPES, (TRUTH["x1_mu_fast"], TRUTH["x1_sigma_fast"]), C
+    )
+    np.testing.assert_allclose(got, expected, rtol=1e-10)
+
+
+def test_one_population_of_two_with_a_mixture_matches_scipy():
+    data = make_two_populations(20, seed=4)
+    theory = SNTheory(
+        distributions={"c": Normal()},
+        slopes={"x1": Linear(), "c": Linear()},
+        populations=[
+            SNPopulation("fast", distributions={"x1": Bimodal()}),
+            SNPopulation(
+                "slow",
+                distributions={"x1": Normal()},
+                magnitude_offset=priors.Normal(0.0, 0.1),
+            ),
+        ],
+    )
+    values = two_values(x1_gap_fast=GAPS["x1"], M_B_offset_slow=OFFSET)
+    del values["x1_mu_ordered"]
+    got = obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, values)
+    f = TRUTH["fraction_fast"]
+    slow = (TRUTH["x1_mu_slow"], TRUTH["x1_sigma_slow"])
+    terms = [
+        scipy_term(data, f * w, 0.0, SLOPES, (mean, sd), C)
+        for w, mean, sd in gaussians("x1")
+    ]
+    terms.append(scipy_term(data, 1 - f, OFFSET, SLOPES, slow, C))
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+def scipy_integral(data: SNData, shift, breaks: list[float]) -> np.ndarray:
+    """Per-SN log-likelihood with a mixture x1 of nonlinear magnitude ``shift``.
+
+    Integrates over true x1 numerically; c is linear and marginalized exactly.
+    """
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=TRUTH["Om0"]).distmod(data.z).value
+    slope = TRUTH["c_slope"]
+    a = np.array([slope, 0.0, 1.0])
+    scatter = TRUTH["c_sigma"] ** 2 * np.outer(a, a)
+    scatter[0, 0] += TRUTH["sigma_int"] ** 2
+    out = np.empty(data.n_sn)
+    for i in range(data.n_sn):
+        cov = data.covariance[i] + scatter
+
+        def density(u: float, i: int = i, cov: np.ndarray = cov) -> float:
+            mean = [
+                mu[i] + TRUTH["M_B"] + shift(u) + slope * TRUTH["c_mu"],
+                u,
+                TRUTH["c_mu"],
+            ]
+            prior = sum(w * stats.norm.pdf(u, m, s) for w, m, s in gaussians("x1"))
+            return prior * stats.multivariate_normal.pdf(data.values[i], mean, cov)
+
+        edges = [-12.0, *breaks, 12.0]
+        out[i] = np.log(
+            sum(
+                integrate.quad(
+                    density, low, high, points=[data.values[i, 1]], limit=200
+                )[0]
+                if low < data.values[i, 1] < high
+                else integrate.quad(density, low, high, limit=200)[0]
+                for low, high in zip(edges[:-1], edges[1:], strict=True)
+            )
+        )
+    return out
+
+
+BROKEN = {
+    "slope_low_angle": np.arctan(-0.3),
+    "slope_high_angle": np.arctan(-0.1),
+    "break_point": -1.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("slope", "params", "shift", "breaks"),
+    [
+        (
+            BrokenLinear(),
+            BROKEN,
+            lambda u: (-0.3 if u < -1.0 else -0.1) * (u + 1.0) + 0.3,
+            [-1.0],
+        ),
+        (
+            Quadratic(),
+            {"slope_angle": np.arctan(-0.2), "curvature": 0.05},
+            lambda u: -0.2 * u + 0.05 * u**2,
+            [],
+        ),
+    ],
+    ids=["broken", "quadratic"],
+)
+def test_mixture_with_nonlinear_slope(slope, params, shift, breaks):
+    data = make_two_populations(10, seed=3)
+    own = {f"x1_{p}": v for p, v in params.items()}
+    theory = one_theory(slope).replace(distributions={"x1": Bimodal()})
+    got = obs_logp(
+        Sazerac(data, theory, FlatLambdaCDM()).model, mixture_values("x1", **own)
+    )
+    single = Sazerac(data, one_theory(slope), FlatLambdaCDM()).model
+    terms = [
+        np.log(w) + obs_logp(single, one_values("fast", x1_mu=m, x1_sigma=s, **own))
+        for w, m, s in gaussians("x1")
+    ]
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+    np.testing.assert_allclose(got, scipy_integral(data, shift, breaks), atol=1e-6)
+
+
+def test_c_mixture_with_two_broken_slopes():
+    """The mixture is on the kinked latent that is integrated numerically."""
+    data = make_two_populations(10, seed=5)
+    own = {f"x1_{p}": v for p, v in BROKEN.items()}
+    own |= {
+        "c_slope_low_angle": np.arctan(2.0),
+        "c_slope_high_angle": np.arctan(3.5),
+        "c_break_point": 0.02,
+    }
+    theory = SNTheory(
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": BrokenLinear(), "c": BrokenLinear()},
+    )
+    with pytest.warns(PerformanceWarning):
+        single = Sazerac(data, theory, FlatLambdaCDM()).model
+    with pytest.warns(PerformanceWarning):
+        mixed = Sazerac(
+            data, theory.replace(distributions={"c": Bimodal()}), FlatLambdaCDM()
+        ).model
+    got = obs_logp(mixed, mixture_values("c", **own))
+    terms = [
+        np.log(w) + obs_logp(single, one_values("fast", c_mu=m, c_sigma=s, **own))
+        for w, m, s in gaussians("c")
+    ]
+    np.testing.assert_allclose(got, special.logsumexp(terms, axis=0), rtol=1e-10)
+
+
+def test_sampled_weights_match_scipy_with_finite_gradient():
+    base = make_two_populations(20, seed=6)
+    theory = one_theory(Linear()).replace(distributions={"x1": FreeWeight()})
+    model = Sazerac(base, theory, FlatLambdaCDM()).model
+    values = mixture_values("x1", x1_w=0.2)
+    terms = [
+        scipy_term(base, w, 0.0, SLOPES, (mean, sd), C)
+        for w, mean, sd in gaussians("x1", 0.2)
+    ]
+    np.testing.assert_allclose(
+        obs_logp(model, values), special.logsumexp(terms, axis=0), rtol=1e-10
+    )
+    gradient = model.compile_dlogp(vars=[model["x1_w"]])(to_point(model, values))
+    assert np.all(np.isfinite(gradient)) and np.all(gradient != 0)
+
+    table = base.table.copy()
+    table["z"][0] = 2.5
+    data = SNData(table, ["m_B", "x1", "c"], base.covariance)
+    model = Sazerac(data, theory, LambdaCDM()).model
+    impossible = mixture_values("x1", x1_w=0.2, Om0=0.1, Ok0=-1.1)
+    assert np.all(np.isneginf(obs_logp(model, impossible)))
+    assert np.all(np.isfinite(model.compile_dlogp()(to_point(model, impossible))))
+
+
+def test_mixture_population_draws_match_likelihood():
+    data = make_two_populations(1, seed=6)
+    theory = one_theory(Linear()).replace(
+        distributions={"x1": Bimodal(), "c": Bimodal()}
+    )
+    model = Sazerac(data, theory, FlatLambdaCDM()).model
+    t = TRUTH
+    slopes = (-0.4, t["c_slope"])
+    values = mixture_values("x1", "c", x1_slope_angle=np.arctan(slopes[0]))
+    fixed = {k: v for k, v in values.items() if k in model.named_vars}
+    fixed = {k: v for k, v in fixed.items() if model[k] in model.free_RVs}
+    n = 200_000
+    draws = pm.draw(pm.do(model, fixed)["obs"], draws=n, random_seed=7)[:, 0]
+
+    mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value[0]
+    weights, means, variances = [], [], []
+    for w1, m1, s1 in gaussians("x1"):
+        for w2, m2, s2 in gaussians("c"):
+            weights.append(w1 * w2)
+            means.append(mu + t["M_B"] + slopes[0] * m1 + slopes[1] * m2)
+            variances.append(
+                t["sigma_int"] ** 2
+                + data.covariance[0, 0, 0]
+                + (slopes[0] * s1) ** 2
+                + (slopes[1] * s2) ** 2
+            )
+    weights, means = np.array(weights), np.array(means)
+    mean = weights @ means
+    var = weights @ (np.array(variances) + means**2) - mean**2
+    assert abs(draws.mean() - mean) < 5 * np.sqrt(var / n)
+    squared = (draws - draws.mean()) ** 2
+    assert abs(draws.var() - var) < 5 * squared.std() / np.sqrt(n)
+
+
+@pytest.mark.parametrize(
+    ("weights", "means", "sigmas", "match"),
+    [
+        ([0.3, 0.7], [0.0], [1.0, 2.0], "same length"),
+        ([0.3, 0.7], [0.0, 1.0], [1.0], "same length"),
+        ([1.0], [0.0, 1.0], [1.0, 2.0], "same length"),
+        ([], [], [], "at least one"),
+        ([0.3, 0.6], [0.0, 1.0], [1.0, 2.0], "sum to 1"),
+        ([1.2, -0.2], [0.0, 1.0], [1.0, 2.0], "positive"),
+        ([0.0, 1.0], [0.0, 1.0], [1.0, 2.0], "positive"),
+        (np.array([np.nan, 1.0]), [0.0, 1.0], [1.0, 2.0], "positive"),
+    ],
+)
+def test_mixture_form_rejects_bad_terms(weights, means, sigmas, match):
+    with pytest.raises(ValueError, match=match):
+        GaussianMixtureForm(weights, means, sigmas)
+
+
+def test_mixture_form_does_not_check_symbolic_weights():
+    GaussianMixtureForm([pt.dscalar("w"), 0.9], [0.0, 1.0], [1.0, 2.0])
+
+
+def test_mixture_population_cannot_be_ordered():
+    populations = [
+        SNPopulation(name, distributions={"x1": Bimodal()}) for name in ("a", "b")
+    ]
+    with pytest.raises(ValueError, match="declares no location parameter"):
+        SNTheory(distributions={"c": Normal()}, populations=populations, order_by="x1")
 
 
 @pytest.mark.slow
