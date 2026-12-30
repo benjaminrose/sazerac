@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `Outliers` (`sazerac.contaminants`): a broad component for objects that no population describes, with a fitted `outlier_fraction` (prior mean 1%) and fitted widths in magnitude, x1 and c. `Outliers(widths=, priors=)` changes its priors and `outliers=False` removes it (usage guide, "Outliers").
+- `priors.Beta`, `Component.parse_settings`, and `benchmarks/single_population.py --theory linear_outliers`.
 - Several SN Ia populations in one model: each SN's likelihood is summed over the populations, weighted by their `fraction` (`SNTheory(fractions=)`, default `priors.Dirichlet(1.0)`). `order_by="x1"` keeps populations of the same form apart by the order of their means; `identified_by_priors=True` leaves that to your priors; building fails if neither is given (usage guide, "Keeping populations apart"). `SNPopulation(magnitude_offset=)` lets a population differ in absolute magnitude.
 - `populations.GaussianMixtureForm`: a population's distribution can be a sum of Gaussians, with nothing sampled per supernova; the cost grows as the product of the term counts (usage guide, "A population that is not one Gaussian").
 - `priors.TruncatedNormal`, `priors.Dirichlet` and `priors.ordered_normal`; `builder.component_logps`, `component_names` and `ordered_means`; `Population.location`, which names the mean parameter.
@@ -40,6 +42,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The default model now includes outliers, so results change and take longer to sample. Use `SNTheory(outliers=False)` or `replace(outliers=False)` for the previous model. A theory with an observable other than x1 and c needs a width for it. Theory specs have the new key `outliers`, the component or `false`.
 - Population names must be valid Python identifiers and not `outlier` or `contaminant`. Theory specs have the new keys `fractions`, `order_by` and `identified_by_priors`, and population specs `magnitude_offset`.
 - `Sazerac` inputs (`data`, `theory`, `cosmology`, `name`) and `model` are read-only. Reassigning one used to leave the model unchanged while `summary()` and the spec saved with results described the new input; build a new `Sazerac` instead (usage guide, "Building a variant of an analysis").
 - Minimum Python is 3.12; PyMC is 6.0 or newer and ArviZ 1.1 or newer.

@@ -42,3 +42,18 @@ Interpretation: sampling time is roughly the per-gradient cost times the number 
 | One population, Linear / Linear | 9.3 | 20.6 | 186.6 | 1.006 | 1008 | 0 | 6.8 | 2.8 | 1.12 |
 
 Medians: x1_mu_fast -1.212, x1_mu_slow 0.485, fraction_fast 0.389, x1_slope -0.148, c_slope 3.013, M_B -19.296, Om0 0.303. The fit passes `check_convergence`, but only just (R-hat 1.0098 against a limit of 1.01), so use more than 500 draws for a real analysis. A second population doubles the cost of one gradient, as expected from one marginal likelihood per population, and sampling takes 2.9 times as long because each draw also needs more steps.
+
+### One population with outliers (the default model)
+
+- Date: 2026-12-29, same machine
+- Software: Python 3.14.10 (free-threaded build), PyMC 6.5.1, PyTensor 3.4.1, nutpie 0.16.11
+- Commands: `uv run python benchmarks/single_population.py --theory linear_outliers`, then the same with `--theory linear`
+
+All results above are for models without outliers. An `SNTheory` now includes them by default, so the first row is what a default one-population theory costs. Its data are the linear-truth data with 1% of the 15,000 SNe replaced by outliers, half 1 to 2 mag too faint and half too bright (`add_outliers`). The second row was rerun on the same day, on the data without outliers. Each row is one dataset and one run, in its own process.
+
+| Theory | Compile (s) | logp+grad (ms) | Sample wall (s) | Max R-hat | Min bulk ESS | Divergences | Mean n_steps | Mean depth | Peak RSS (GB) |
+|---|---|---|---|---|---|---|---|---|---|
+| One population with outliers, Linear / Linear | 10.1 | 56.1 | 511.6 | 1.007 | 1000 | 0 | 6.9 | 2.9 | 1.16 |
+| One population, Linear / Linear | 7.6 | 28.3 | 249.5 | 1.006 | 1008 | 0 | 6.8 | 2.8 | 0.98 |
+
+Medians with outliers: outlier_fraction 0.011 (truth 0.01), sigma_int 0.099, x1_slope -0.150, c_slope 2.993, M_B -19.301, Om0 0.300. Both fits pass `check_convergence`. The outlier component doubles the cost of one gradient, because it is a second marginal likelihood per SN, and sampling takes 2.1 times as long with the same number of steps per draw. The one-population row is slower than on 2026-12-22 (20.6 ms and 186.6 s) for reasons not investigated; background programs were running, so compare rows of the same day.

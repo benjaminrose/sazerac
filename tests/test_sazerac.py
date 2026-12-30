@@ -57,10 +57,11 @@ class UserQuadratic(Standardization):
         return None
 
 
-def tripp():
+def tripp(**options):
     return SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": Linear(), "c": Linear()},
+        **options,
     )
 
 
@@ -68,6 +69,7 @@ def broken_theory(break_point: float | None) -> SNTheory:
     return SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": BrokenLinear(break_point=break_point), "c": Linear()},
+        outliers=False,
     )
 
 
@@ -165,7 +167,9 @@ def broken_reference(data: SNData, b: float) -> np.ndarray:
 
 def test_missing_observable_raises():
     data = make_single_population(20, seed=0)
-    theory = SNTheory(distributions={"X1": Normal()}, slopes={"X1": Linear()})
+    theory = SNTheory(
+        distributions={"X1": Normal()}, slopes={"X1": Linear()}, outliers=False
+    )
     with pytest.raises(ValueError, match="X1") as err:
         Sazerac(data, theory, FlatLambdaCDM())
     assert "x1" in str(err.value)
@@ -192,7 +196,7 @@ def test_broken_linear_variable_names():
 
 def test_marginal_logp_matches_scipy():
     data = make_single_population(20, seed=0)
-    s = Sazerac(data, tripp(), FlatLambdaCDM())
+    s = Sazerac(data, tripp(outliers=False), FlatLambdaCDM())
     got = obs_logp(s.model, free_values())
     assert got.shape == (20,)
     np.testing.assert_allclose(got, linear_reference(data), rtol=0, atol=1e-8)
@@ -211,10 +215,10 @@ def test_one_population_logp_is_unchanged():
     )
     covariance = np.broadcast_to(measurement_covariance(), (4, 3, 3))
     data = SNData(table, ["m_B", "x1", "c"], covariance)
-    quadratic = tripp().replace(slopes={"x1": Quadratic()})
+    quadratic = tripp(outliers=False).replace(slopes={"x1": Quadratic()})
     # fmt: off
     cases = (
-        (tripp(), free_values(), [
+        (tripp(outliers=False), free_values(), [
             -3.2414087790183896, -1.0009929984591523,
             -1.5167817679449098, 0.25075396351104273,
         ]),
@@ -236,7 +240,7 @@ def test_one_population_logp_is_unchanged():
 def test_linear_logp_matches_direct_double_integral():
     # Independent of the A diag(sigma^2) A^T formula: integrate the latents directly.
     data = make_single_population(3, seed=9)
-    s = Sazerac(data, tripp(), FlatLambdaCDM())
+    s = Sazerac(data, tripp(outliers=False), FlatLambdaCDM())
     got = obs_logp(s.model, free_values())
     t = TRUTH
     mu = AstropyFlatLambdaCDM(H0=70.0, Om0=t["Om0"]).distmod(data.z).value
@@ -275,8 +279,12 @@ def test_data_observable_order_and_extras_do_not_matter():
     cov[:, :k, :k] = data.covariance[:, order][:, :, order]
     cov[:, k, k] = 1.0
     shuffled = SNData(table, ["c", "m_B", "x1", "extra"], cov)
-    base = obs_logp(Sazerac(data, tripp(), FlatLambdaCDM()).model, free_values())
-    other = obs_logp(Sazerac(shuffled, tripp(), FlatLambdaCDM()).model, free_values())
+    base = obs_logp(
+        Sazerac(data, tripp(outliers=False), FlatLambdaCDM()).model, free_values()
+    )
+    other = obs_logp(
+        Sazerac(shuffled, tripp(outliers=False), FlatLambdaCDM()).model, free_values()
+    )
     np.testing.assert_allclose(other, base, rtol=0, atol=1e-12)
 
 
@@ -305,7 +313,7 @@ def test_far_break_equals_linear(b, slope):
     assert np.all(np.isfinite(grad))
     # Above the break the shift is s_hi * u + (s_lo - s_hi) * b, a constant offset.
     m_b = TRUTH["M_B"] + (0.0 if slope == S_LO else (S_LO - S_HI) * b)
-    linear = Sazerac(data, tripp(), FlatLambdaCDM()).model
+    linear = Sazerac(data, tripp(outliers=False), FlatLambdaCDM()).model
     ref = obs_logp(linear, free_values(x1_slope_angle=np.arctan(slope), M_B=m_b))
     np.testing.assert_allclose(got, ref, rtol=0, atol=1e-8)
 
@@ -324,6 +332,7 @@ def test_user_nonlinear_standardization_without_kinks():
         theory = SNTheory(
             distributions={"x1": Normal(), "c": Normal()},
             slopes={"x1": std, "c": Linear()},
+            outliers=False,
         )
         return obs_logp(Sazerac(data, theory, FlatLambdaCDM()).model, values)
 
@@ -402,6 +411,7 @@ def test_impossible_universe_has_zero_likelihood(x1_slope, slope_values):
     theory = SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": x1_slope, "c": Linear()},
+        outliers=False,
     )
     model = Sazerac(data, theory, LambdaCDM()).model
     values = free_values()
@@ -433,7 +443,7 @@ def test_nan_distances_are_not_treated_as_impossible():
                 return super().distmod(z, **params) * np.nan
 
         data = make_single_population(5, seed=0)
-        model = Sazerac(data, tripp(), NaNDistances()).model
+        model = Sazerac(data, tripp(outliers=False), NaNDistances()).model
         assert np.all(np.isnan(obs_logp(model, free_values())))
     finally:
         components._restore_registry(snapshot)
@@ -655,7 +665,9 @@ def test_recovers_truth():
 def test_recovers_flat_lcdm_truth_with_extended_cosmologies(
     cosmology, extra, data_seed, sampler
 ):
-    s = Sazerac(make_single_population(500, seed=data_seed), tripp(), cosmology)
+    s = Sazerac(
+        make_single_population(500, seed=data_seed), tripp(outliers=False), cosmology
+    )
     idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3, **sampler)
     truth = {**TRUTH, **extra}
     assert set(truth) == set(parameter_priors(s.theory, cosmology))

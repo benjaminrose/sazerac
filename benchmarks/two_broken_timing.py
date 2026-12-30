@@ -1,4 +1,7 @@
-"""Time logp+gradient at 15,000 SNe for two-BrokenLinear versus cheaper models."""
+"""Time logp+gradient at 15,000 SNe for two-BrokenLinear versus cheaper models.
+
+The models have no outlier component, so that the times stay comparable.
+"""
 
 import sys
 import time
@@ -22,6 +25,7 @@ def theory(x1: object, c: object) -> SNTheory:
     return SNTheory(
         distributions={"x1": Normal(), "c": Normal()},
         slopes={"x1": x1, "c": c},  # type: ignore[dict-item]
+        outliers=False,
     )
 
 

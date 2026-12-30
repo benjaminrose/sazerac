@@ -6,10 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from sazerac import components, priors
 from sazerac.components import Component
+from sazerac.contaminants import Outliers
 from sazerac.populations import Population
 from sazerac.priors import Dirichlet, Prior
 from sazerac.standardizations import Standardization
@@ -19,6 +20,7 @@ __all__ = ["SNTheory", "SNPopulation"]
 DEFAULT_ABSOLUTE_MAGNITUDE = priors.Normal(-19.0, 0.5)
 DEFAULT_DISPERSION = priors.HalfCauchy(0.1)
 DEFAULT_FRACTIONS = Dirichlet()
+DEFAULT_OUTLIERS = Outliers()
 
 _RESERVED_NAMES = ("outlier", "contaminant")
 _GUIDE = "https://sazerac.readthedocs.io/en/latest/usage.html#keeping-populations-apart"
@@ -33,6 +35,7 @@ _THEORY_KEYS = (
     "fractions",
     "order_by",
     "identified_by_priors",
+    "outliers",
 )
 _POPULATION_KEYS = ("name", "distributions", "slopes", "magnitude_offset")
 
@@ -97,6 +100,7 @@ class SNTheory:
     order of their mean of that observable, or ``identified_by_priors=True``, which
     says that your own priors already keep them apart. See `Keeping populations apart
     <https://sazerac.readthedocs.io/en/latest/usage.html#keeping-populations-apart>`_.
+    Every theory has an ``Outliers`` component; ``outliers=False`` removes it.
     """
 
     def __init__(
@@ -110,6 +114,7 @@ class SNTheory:
         fractions: Dirichlet = DEFAULT_FRACTIONS,
         order_by: str | None = None,
         identified_by_priors: bool = False,
+        outliers: Outliers | Literal[False] = DEFAULT_OUTLIERS,
     ) -> None:
         for label, prior in (
             ("absolute_magnitude", absolute_magnitude),
@@ -127,6 +132,10 @@ class SNTheory:
             raise TypeError(
                 f"identified_by_priors must be a bool, got {identified_by_priors!r}"
             )
+        if outliers is not False and not isinstance(outliers, Outliers):
+            raise TypeError(
+                f"outliers must be an Outliers component or False, got {outliers!r}"
+            )
         self._magnitude = magnitude
         self._distributions: Mapping[str, Population] = MappingProxyType(
             dict(distributions or {})
@@ -140,7 +149,9 @@ class SNTheory:
         self._fractions = fractions
         self._order_by = order_by
         self._identified_by_priors = identified_by_priors
+        self._outliers = outliers
         self._observables, self._resolved = self._resolve()
+        self.outlier_widths()  # raises if one is missing or unused
         self._check_mixture()
 
     @property
@@ -188,6 +199,11 @@ class SNTheory:
         """Whether the declared priors alone keep the populations apart."""
         return self._identified_by_priors
 
+    @property
+    def outliers(self) -> Outliers | Literal[False]:
+        """The outlier component, or False without one."""
+        return self._outliers
+
     def replace(
         self,
         *,
@@ -200,11 +216,13 @@ class SNTheory:
         fractions: Dirichlet | None = None,
         order_by: str | None = None,
         identified_by_priors: bool | None = None,
+        outliers: Outliers | Literal[False] | None = None,
     ) -> SNTheory:
         """Return a new theory with the given parts changed; None means unchanged.
 
         ``distributions`` and ``slopes`` merge by observable; ``populations`` is
-        replaced as a whole. Removing ``order_by`` needs a new ``SNTheory``.
+        replaced as a whole; ``outliers=False`` removes that component. Removing
+        ``order_by`` needs a new ``SNTheory``.
         """
         return type(self)(
             magnitude=self._magnitude if magnitude is None else magnitude,
@@ -224,6 +242,7 @@ class SNTheory:
                 if identified_by_priors is None
                 else identified_by_priors
             ),
+            outliers=self._outliers if outliers is None else outliers,
         )
 
     def _resolve(
@@ -356,6 +375,12 @@ class SNTheory:
         """Return observables with a latent distribution in declaration order."""
         return self._observables
 
+    def outlier_widths(self) -> dict[str, Prior]:
+        """Return the outlier width prior of each standardized observable, if any."""
+        if self._outliers is False:
+            return {}
+        return self._outliers.widths_for(self._magnitude, self._observables)
+
     def resolved(self) -> dict[str, dict[str, tuple[Component, bool]]]:
         """Return population name to property key to (component, is_own)."""
         return {name: dict(props) for name, props in self._resolved.items()}
@@ -369,6 +394,7 @@ class SNTheory:
             f"absolute magnitude prior: {self._absolute_magnitude}",
             f"dispersion prior: {self._dispersion}",
             *self._mixture_lines(),
+            f"outliers: {'none' if self._outliers is False else 'included'}",
             "",
         ]
         width = max([len("property"), *(len(k) for k in first)])
@@ -424,6 +450,11 @@ class SNTheory:
 
     def to_spec(self) -> dict[str, Any]:
         """Return a canonical JSON-safe dict that ``from_spec`` rebuilds."""
+        outliers: dict[str, Any] | Literal[False] = False
+        if self._outliers is not False:
+            # Write the defaults in use too, so the spec states every prior.
+            widths = {k: v.to_spec() for k, v in self.outlier_widths().items()}
+            outliers = {**self._outliers.to_spec(), "widths": widths}
         return {
             "magnitude": self._magnitude,
             "distributions": {k: v.to_spec() for k, v in self._distributions.items()},
@@ -448,6 +479,7 @@ class SNTheory:
             "fractions": self._fractions.to_spec(),
             "order_by": self._order_by,
             "identified_by_priors": self._identified_by_priors,
+            "outliers": outliers,
         }
 
     @classmethod
@@ -486,6 +518,7 @@ class SNTheory:
             fractions=fractions,
             order_by=spec["order_by"],
             identified_by_priors=spec["identified_by_priors"],
+            outliers=_outliers(spec["outliers"]),
         )
 
     def __repr__(self) -> str:
@@ -503,6 +536,18 @@ def _check_keys(where: str, spec: Mapping[str, Any], allowed: tuple[str, ...]) -
     missing = [k for k in allowed if k not in spec]
     if missing:
         raise ValueError(f"Missing key(s) {missing} in {where}")
+
+
+def _outliers(spec: Any) -> Outliers | Literal[False]:
+    if spec is False:
+        return False
+    if not isinstance(spec, Mapping):
+        raise ValueError(
+            f"'outliers' in theory spec must be a component spec or false, got {spec!r}"
+        )
+    comp = components.from_spec("outliers", spec)
+    assert isinstance(comp, Outliers)
+    return comp
 
 
 def _populations(specs: Mapping[str, Any]) -> dict[str, Population]:

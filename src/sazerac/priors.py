@@ -167,6 +167,22 @@ class TruncatedNormal(Prior):
 
 
 @dataclass(frozen=True)
+class Beta(Prior):
+    """Beta prior on a fraction from 0 to 1, with mean ``alpha / (alpha + beta)``."""
+
+    alpha: float
+    beta: float
+
+    def _validate(self) -> None:
+        for name in ("alpha", "beta"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"Beta.{name} must be > 0, got {getattr(self, name)}")
+
+    def to_pymc(self, name: str, dims: Dims = None) -> TensorVariable:
+        return pm.Beta(name, alpha=self.alpha, beta=self.beta, dims=dims)
+
+
+@dataclass(frozen=True)
 class Dirichlet(Prior):
     """Symmetric Dirichlet prior on fractions that sum to 1 along one dimension."""
 
@@ -246,6 +262,7 @@ _REGISTRY: dict[str, type[Prior]] = {
         Uniform,
         TanAngle,
         TruncatedNormal,
+        Beta,
         Dirichlet,
     )
 }

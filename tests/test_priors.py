@@ -7,6 +7,7 @@ import pytest
 
 from sazerac import priors
 from sazerac.priors import (
+    Beta,
     Dirichlet,
     HalfCauchy,
     HalfNormal,
@@ -128,6 +129,18 @@ def test_truncated_normal_round_trip_and_bounds():
             TruncatedNormal(*bad)
     with pytest.raises(ValueError, match="sigma"):
         TruncatedNormal(0.0, 0.0, -1.0, 1.0)
+
+
+def test_beta_draws_and_round_trip():
+    p = Beta(1.0, 99.0)
+    assert from_spec(json.loads(json.dumps(p.to_spec()))) == p
+    with pm.Model():
+        draws = pm.draw(p.to_pymc("f"), draws=20_000, random_seed=1)
+    assert np.all((draws > 0) & (draws < 1))
+    np.testing.assert_allclose(draws.mean(), 0.01, rtol=0.05)
+    for name, bad in (("alpha", (0.0, 1.0)), ("beta", (1.0, -1.0))):
+        with pytest.raises(ValueError, match=f"Beta.{name} must be > 0"):
+            Beta(*bad)
 
 
 def test_dirichlet_is_symmetric():

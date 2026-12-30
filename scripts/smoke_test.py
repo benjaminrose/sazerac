@@ -39,5 +39,7 @@ model = analysis.model
 assert model.named_vars_to_dims["obs"] == ("sn",)
 logp = model.compile_logp()(model.initial_point())
 assert np.isfinite(logp), logp
+assert "outlier_fraction" in model.named_vars
+assert not analysis.replace(outliers=False).theory.outliers
 
 print("smoke test ok")

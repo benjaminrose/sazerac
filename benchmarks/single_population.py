@@ -5,7 +5,9 @@ truth, so the BrokenLinear break and slopes are weakly identified; its sampling 
 reflects that misspecification and is not representative of a correctly specified fit.
 The `broken_linear_truth` theory (not in the default set) draws data with a real break
 instead, and `two_populations` (also not in the default set) fits a mixture to data
-drawn from two populations.
+drawn from two populations. These theories leave the outlier component out, so that
+their results stay comparable. `linear_outliers` (not in the default set) is `linear`
+with it, which is what a default `SNTheory` builds, on data with 1% outliers.
 """
 
 import argparse
@@ -23,11 +25,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))  # synthe
 from synthetic import (  # noqa: E402
     TRUTH,
     TWO_TRUTH,
+    add_outliers,
     make_single_population,
     make_two_populations,
 )
 
-from sazerac import Sazerac, SNPopulation, SNTheory  # noqa: E402
+from sazerac import Outliers, Sazerac, SNPopulation, SNTheory  # noqa: E402
 from sazerac.builder import DEFAULT_NODES, build_model  # noqa: E402
 from sazerac.cosmology import FlatLambdaCDM  # noqa: E402
 from sazerac.diagnostics import check_convergence  # noqa: E402
@@ -50,6 +53,7 @@ THEORIES: dict[str, Callable[[], tuple[Standardization, Standardization]]] = {
     "quadratic": lambda: (Quadratic(), Linear()),
     "broken_linear_truth": lambda: (BrokenLinear(), Linear()),
     "two_populations": lambda: (Linear(), Linear()),
+    "linear_outliers": lambda: (Linear(), Linear()),
 }
 
 # Data are drawn with a real x1 break (unequal slopes, break at the x1 mean).
@@ -61,6 +65,8 @@ BROKEN_TRUTH = {
 }
 BROKEN_REPORT = ("M_B", "Om0", "x1_slope_low", "x1_slope_high", "x1_break_point")
 TWO_REPORT = ("M_B", "Om0", "x1_mu_fast", "x1_mu_slow", "x1_slope", "c_slope")
+OUTLIER_FRACTION = 0.01
+OUTLIER_REPORT = (*REPORT, "sigma_int", "outlier_fraction")
 DEFAULT_THEORIES = ["linear", "broken_linear", "quadratic"]
 
 
@@ -82,10 +88,18 @@ def run(name: str, n_sn: int, draws: int, tune: int, chains: int) -> None:
     elif name == "two_populations":
         truth, report_names = TWO_TRUTH, TWO_REPORT
         data = make_two_populations(n_sn, seed=DATA_SEED)
+    elif name == "linear_outliers":
+        truth = TRUTH | {"outlier_fraction": OUTLIER_FRACTION}
+        report_names = OUTLIER_REPORT
+        data = make_single_population(n_sn, seed=DATA_SEED)
+        n_outliers = round(OUTLIER_FRACTION * n_sn)
+        data = add_outliers(data, n_outliers, seed=DATA_SEED + 1)
     else:
         data = make_single_population(n_sn, seed=DATA_SEED)
     theory = SNTheory(
-        distributions={"x1": Normal(), "c": Normal()}, slopes={"x1": x1, "c": c}
+        distributions={"x1": Normal(), "c": Normal()},
+        slopes={"x1": x1, "c": c},
+        outliers=Outliers() if name == "linear_outliers" else False,
     )
     if name == "two_populations":
         theory = theory.replace(

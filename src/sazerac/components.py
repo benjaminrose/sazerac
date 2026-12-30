@@ -1,4 +1,4 @@
-"""Base class and name registry for populations, standardizations, cosmologies."""
+"""Base class and name registry for the components of a model."""
 
 from __future__ import annotations
 
@@ -79,6 +79,11 @@ class Component(ABC):
         """Return the non-prior spec keys this class accepts for the given spec."""
         return cls.settings_keys
 
+    @classmethod
+    def parse_settings(cls, settings: Mapping[str, Any]) -> dict[str, Any]:
+        """Convert the settings of a spec to constructor arguments."""
+        return dict(settings)
+
     def resolved_priors(self) -> dict[str, Prior]:
         """Return the class default priors updated with this instance's overrides."""
         return {**self.params, **self._overrides}
@@ -150,4 +155,4 @@ def from_spec(kind: str, spec: Mapping[str, Any]) -> Component:
         )
     overrides = {k: priors.from_spec(v) for k, v in spec.get("priors", {}).items()}
     settings = {k: spec[k] for k in settings_keys if k in spec}
-    return cls(priors=overrides, **settings)
+    return cls(priors=overrides, **cls.parse_settings(settings))

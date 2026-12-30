@@ -3,6 +3,7 @@
 from importlib.metadata import version as _version
 
 from sazerac import populations, priors, standardizations
+from sazerac.contaminants import Outliers
 from sazerac.cosmology import Fixed, FlatLambdaCDM, Flatw0waCDM, FlatwCDM, LambdaCDM
 from sazerac.sazerac import Sazerac
 from sazerac.sndata import SNData
@@ -12,6 +13,7 @@ __all__ = [
     "SNData",
     "SNTheory",
     "SNPopulation",
+    "Outliers",
     "Sazerac",
     "FlatLambdaCDM",
     "FlatwCDM",

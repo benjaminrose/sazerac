@@ -120,6 +120,7 @@ The graph shows:
 - a slope with a `TanAngle` prior as two nodes, the sampled angle and the slope computed from it;
 - the data and likelihood nodes inside PyMC's plates, labeled with their dimensions;
 - a box for each role: intrinsic SN, cosmology, and each observable's population and standardization;
+- an "Outliers" box for the outlier component;
 - with several populations, a box for each population's own parameters and a "Populations" box for the fractions and the ordered means.
 
 It does not show the latent true values, which are marginalized out of the likelihood, or the distance modulus μ(z), which is computed inside it. Fixed values are not parameters, so they do not appear either:
@@ -160,7 +161,7 @@ broken = analysis.replace(
 print(broken.summary())
 ```
 
-`slopes` and `distributions` are merged by observable, so c keeps its standardization. `populations` is replaced as a whole. Everything you do not replace carries over, including priors you customized. Without `name`, the new analysis keeps the original name.
+`slopes` and `distributions` are merged by observable, so c keeps its standardization. `populations` and `outliers` are replaced as a whole. Everything you do not replace carries over, including priors you customized. Without `name`, the new analysis keeps the original name.
 
 To fit the new theory with every cosmology, use it in the loop above:
 
@@ -285,9 +286,46 @@ peaks = theory.replace(
 - **Keeping populations apart.** Sazerac asks for `order_by` or `identified_by_priors` only when populations use the same distribution classes. A population that is a sum of Gaussians with free weights, means and widths can still trade a Gaussian with a `Normal` population beside it, and the fit builds without an error. Constrain the terms, as `TwoPeaks` does, or use priors that keep them apart.
 - **Where to define the class.** Put it in a module or at the top level of a script or notebook, not inside a function. Otherwise predictive draws fail with an "already registered" error.
 
+## Outliers
+
+Every model has an outlier component unless you remove it. It describes the few objects, too bright or too faint, that no SN Ia population explains, so that they do not bias the other parameters. Each supernova's likelihood is a weighted sum: 1 - f times the SN Ia part, plus f times the outlier part, where f is the fitted `outlier_fraction`. No supernova is labeled or removed.
+
+The outlier part is one broad Gaussian. Its center is the mean SN Ia magnitude, μ(z) + `M_B`, with x1 = 0 and c = 0. It has no standardization and no correlation between observables beyond the measurement covariance. The magnitude width replaces the intrinsic dispersion `sigma_int`. These are its parameters:
+
+| Parameter | Meaning | Default prior |
+|---|---|---|
+| `outlier_fraction` | Fraction of objects that are outliers | `Beta(1, 99)` |
+| `outlier_sigma` | Width in magnitude | `TruncatedNormal(0.5, 0.5, 0.2, 2)` |
+| `outlier_x1_sigma` | Width in x1 | `TruncatedNormal(3, 3, 1, 10)` |
+| `outlier_c_sigma` | Width in c | `TruncatedNormal(0.5, 0.5, 0.1, 1)` |
+
+The prior on the fraction has a mean of 1% and puts about 95% of its weight below 3%. This suits a sample of spectroscopically confirmed supernovae. For a sample with more outliers, change it with `priors=`. The width in magnitude is changed the same way, and the widths in the other observables with `widths=`:
+
+```python
+from sazerac import Outliers
+
+more_outliers = analysis.replace(
+    outliers=Outliers(
+        priors={"fraction": priors.Beta(1, 19), "sigma": priors.HalfNormal(1.0)},
+        widths={"x1": priors.TruncatedNormal(2.0, 1.0, 0.5, 5.0)},
+    ),
+    name="more_outliers",
+)
+```
+
+Widths you do not give keep their defaults. Only x1 and c have one, so a theory with another observable needs a width for it. Sazerac raises an error that names the observable. A prior on the fraction must stay between 0 and 1.
+
+To fit without outliers, use `outliers=False`:
+
+```python
+no_outliers = analysis.replace(outliers=False, name="no_outliers")
+```
+
+The populations' `fraction` still sums to 1: it describes the supernovae that are not outliers.
+
 ## Predictive draws
 
-Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
+Predictive draws of `obs` (for example `pm.sample_posterior_predictive(idata, model=analysis.model)`) are the marginal of m_B, not conditioned on the observed x1 and c. They include outliers, at the fitted fraction. Compare them with the population distribution of m_B. Do not pair them with the observed x1 or c: a residual-vs-x1 check would wrongly look like a failure.
 
 ## Performance
 
@@ -295,7 +333,9 @@ Each SN's likelihood is marginalized over its latent true values. Linear standar
 
 Two `BrokenLinear` standardizations in one model (for example on both x1 and c) are comparatively slow. The second break is integrated numerically on both sides of the first, so one log-likelihood-and-gradient evaluation at 15,000 SNe takes about 1.35 s on an Apple M2 Pro. That is about 40 times a model with one `BrokenLinear` (33 ms) and about 55 times an all-linear one (25 ms). Sazerac emits a `sazerac.diagnostics.PerformanceWarning` when it builds such a model.
 
-The likelihood is evaluated once for each population, so the cost grows with their number. With several populations the warning names the slow ones.
+The likelihood is evaluated once for each population and once for the outliers, so the cost grows with the number of populations. Outliers double the sampling time of a model with one population and linear standardizations. With several populations the warning names the slow ones.
+
+These times are for models without outliers:
 
 | Standardizations (x1, c) | logp + gradient, 15,000 SNe |
 |---|---|

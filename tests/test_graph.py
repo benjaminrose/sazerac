@@ -65,7 +65,7 @@ def edge_statements(source: str) -> list[tuple[str, str]]:
 
 
 def test_parameter_groups_tripp():
-    groups = parameter_groups(tripp(), FlatLambdaCDM())
+    groups = parameter_groups(tripp(outliers=False), FlatLambdaCDM())
     assert list(groups.items()) == [
         ("M_B", "Intrinsic SN"),
         ("sigma_int", "Intrinsic SN"),
@@ -130,6 +130,7 @@ def test_graph_boxes_of_two_populations():
             SNPopulation("slow", distributions={"x1": Normal()}),
         ],
         order_by="x1",
+        outliers=False,
     )
     s = Sazerac(make_two_populations(20, 1), theory, FlatLambdaCDM())
     populations = ("cluster_Populations", "clusterpopulation (2)")
@@ -163,6 +164,17 @@ def test_graph_boxes_of_two_populations():
     edges = edge_statements(s.graph().source)
     assert ("x1_mu_ordered", "x1_mu_fast") in edges
     assert ("x1_mu_fast", "obs") in edges and ("fraction", "obs") in edges
+
+
+def test_graph_boxes_the_outliers():
+    s = analysis()
+    names = [f"outlier_{p}" for p in ("fraction", "sigma", "x1_sigma", "c_sigma")]
+    layout = graph_layout(s.model, parameter_groups(s.theory, s.cosmology))
+    assert layout["Outliers"] == names
+    source = s.graph().source
+    boxes = dict(node_boxes(source))
+    assert all(boxes[name] == ("cluster_Outliers",) for name in names)
+    assert {(name, "obs") for name in names} <= set(edge_statements(source))
 
 
 def test_fixed_break_has_no_break_node():
