@@ -13,7 +13,7 @@ from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from astropy.cosmology import Planck18
 from astropy.table import Table
 from scipy import integrate, stats
-from synthetic import TRUTH, make_single_population, measurement_covariance
+from synthetic import NO_TYPES, TRUTH, make_single_population, measurement_covariance
 
 from sazerac import (
     Fixed,
@@ -368,7 +368,7 @@ def test_colliding_parameter_names_raise():
 
         theory = SNTheory(distributions={"x1": SlopeWidth()}, slopes={"x1": Linear()})
         with pytest.raises(ValueError, match=r"'x1_slope'.*SlopeWidth.*Linear"):
-            parameter_priors(theory, FlatLambdaCDM())
+            parameter_priors(theory, FlatLambdaCDM(), NO_TYPES)
     finally:
         components._restore_registry(snapshot)
 
@@ -381,8 +381,8 @@ def test_cosmology_parameter_colliding_with_global_raises():
         {"resolved_priors": lambda self: {"M_B": priors.Normal(0.0, 1.0)}},
     )()
     with pytest.raises(ValueError, match=r"'M_B'.*absolute magnitude.*ClashCosmology"):
-        parameter_priors(tripp(), clash)
-    assert "Om0" in parameter_priors(tripp(), cosmo)
+        parameter_priors(tripp(), clash, NO_TYPES)
+    assert "Om0" in parameter_priors(tripp(), cosmo, NO_TYPES)
 
 
 @pytest.mark.parametrize(
@@ -670,7 +670,7 @@ def test_recovers_flat_lcdm_truth_with_extended_cosmologies(
     )
     idata = s.sample(draws=1000, tune=1000, chains=4, random_seed=3, **sampler)
     truth = {**TRUTH, **extra}
-    assert set(truth) == set(parameter_priors(s.theory, cosmology))
+    assert set(truth) == set(parameter_priors(s.theory, cosmology, s.data))
     # The cosmology posteriors are skewed, so use a central interval, not the sd.
     for k, v in truth.items():
         low, high = np.quantile(idata.posterior[k].values, [0.0015, 0.9985])

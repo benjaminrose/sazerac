@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 from astropy.table import Table
-from pandas import DataFrame
+from pandas import DataFrame, isna
 
 __all__ = ["SNData"]
 
@@ -34,6 +34,35 @@ def _check_finite(table: Table, name: str) -> np.ndarray:
     return arr
 
 
+def _check_type_probability(table: Table, name: str) -> np.ndarray | None:
+    """Return the probabilities, NaN where blank, or None if every one is blank."""
+    if name in table.colnames:
+        # A reader cannot infer the type of a blank column, which need not be numeric.
+        column = table[name]
+        blank = np.ma.getmaskarray(column)
+        if column.dtype == object:
+            blank = blank | np.array([v is np.ma.masked or isna(v) for v in column])
+            # A blank such as None cannot be converted to a float.
+            values = np.array(column, dtype=object)
+            values[blank] = np.nan
+            table = Table({name: values})
+        if blank.all():
+            return None
+    arr = _column(table, name)
+    bad = np.flatnonzero((arr < 0) | (arr > 1))
+    if bad.size:
+        raise ValueError(
+            f"Type probability column '{name}' is {arr[bad[0]]}, outside [0, 1], "
+            f"at SN index {bad[0]}"
+        )
+    return None if np.isnan(arr).all() else arr
+
+
+def is_photometric(type_probability: np.ndarray | None) -> bool:
+    """Tell whether some type probability is present and below 1."""
+    return type_probability is not None and bool(np.any(type_probability < 1))
+
+
 def _check_covariance(cov: np.ndarray, n_sn: int, k: int) -> np.ndarray:
     if cov.shape != (n_sn, k, k):
         raise ValueError(f"covariance has shape {cov.shape}, expected {(n_sn, k, k)}")
@@ -54,7 +83,11 @@ def _check_covariance(cov: np.ndarray, n_sn: int, k: int) -> np.ndarray:
 
 
 class SNData:
-    """Observables with a K by K covariance per SN, redshift and survey labels."""
+    """Observables with a K by K covariance per SN, redshift and survey labels.
+
+    ``type_probability`` names an optional column with each SN's probability of being
+    a SN Ia; leave it blank for SNe without one, such as spectroscopically typed ones.
+    """
 
     def __init__(
         self,
@@ -63,6 +96,7 @@ class SNData:
         covariance: np.ndarray,
         redshift: str = "z",
         survey: str | None = None,
+        type_probability: str | None = None,
     ) -> None:
         obs = tuple(observables)
         if len(set(obs)) != len(obs):
@@ -92,6 +126,13 @@ class SNData:
                     f"Survey column '{survey}' is masked at SN index {masked[0]}"
                 )
             self._survey = np.asarray(col).astype(str)
+        self._type_probability = (
+            None
+            if type_probability is None
+            else _check_type_probability(table, type_probability)
+        )
+        if self._type_probability is not None:
+            self._type_probability.flags.writeable = False
         cov = np.array(covariance, dtype=float, copy=True)
         self._covariance = _check_covariance(cov, n_sn, len(obs))
         self._observables = obs
@@ -109,6 +150,7 @@ class SNData:
         covariances: Mapping[tuple[str, str], str] | None = None,
         redshift: str = "z",
         survey: str | None = None,
+        type_probability: str | None = None,
         **read_kwargs: Any,
     ) -> SNData:
         """Build from a path, dict, DataFrame or Table and a column-role mapping."""
@@ -161,7 +203,14 @@ class SNData:
             i, j = obs.index(a), obs.index(b)
             cov[:, i, j] = vals
             cov[:, j, i] = vals
-        return cls(table, obs, cov, redshift=redshift, survey=survey)
+        return cls(
+            table,
+            obs,
+            cov,
+            redshift=redshift,
+            survey=survey,
+            type_probability=type_probability,
+        )
 
     @property
     def n_sn(self) -> int:
@@ -192,6 +241,19 @@ class SNData:
     def survey_labels(self) -> np.ndarray:
         """Survey label per SN as strings ("default" when no survey column)."""
         return self._survey
+
+    @property
+    def type_probability(self) -> np.ndarray | None:
+        """Probability that each SN is a SN Ia, NaN where an SN has none.
+
+        None without a column, or if the whole column is blank.
+        """
+        return self._type_probability
+
+    @property
+    def is_photometric(self) -> bool:
+        """Whether some type probability is present and below 1."""
+        return is_photometric(self._type_probability)
 
     @property
     def table(self) -> Table:

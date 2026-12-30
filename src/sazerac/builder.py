@@ -16,16 +16,19 @@ import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 from pymc.distributions.dist_math import normal_lcdf
+from pytensor.compile.mode import Mode
 from pytensor.tensor import TensorVariable
+from pytensor.tensor.basic import infer_static_shape
 from pytensor.tensor.linalg import cholesky, solve_triangular
 
 from sazerac.components import Component
+from sazerac.contaminants import ContaminantTerm, contaminant_weight
 from sazerac.cosmology import Cosmology
 from sazerac.diagnostics import PerformanceWarning
 from sazerac.populations import GaussianForm, GaussianMixtureForm, Population
 from sazerac.priors import Normal, Prior, TanAngle, ordered_normal
 from sazerac.quadrature import gauss_hermite
-from sazerac.sndata import SNData
+from sazerac.sndata import SNData, is_photometric
 from sazerac.sntheory import SNTheory
 from sazerac.standardizations import BrokenLinearShift, LinearShift, Standardization
 
@@ -36,6 +39,7 @@ __all__ = [
     "check_observables",
     "component_logps",
     "component_names",
+    "contaminant_dims",
     "marginal_logp",
     "ordered_means",
     "parameter_groups",
@@ -48,6 +52,7 @@ _KINK_RANGE = 10.0
 # Linearization points stay this far inside a piece, so the slope is the piece's own.
 _KINK_EPS = 1e-6
 OUTLIER = "outlier"
+CONTAMINANT = "contaminant"
 DEFAULT_NODES = 32
 """Quadrature nodes per numerically integrated latent, or per piece between its kinks
 (set by the accuracy tests in ``tests/test_quadrature.py``)."""
@@ -57,6 +62,7 @@ DEFAULT_NODES = 32
 class Latent:
     """A Gaussian latent true value and the shift it adds to the magnitude.
 
+    ``mean`` and ``sigma`` have one value for all SNe or one per SN.
     ``shift`` is the closed form, or None when ``magnitude_shift`` must be integrated;
     ``kinks`` are true values where ``magnitude_shift`` is not smooth.
     """
@@ -80,10 +86,15 @@ def check_observables(data: SNData, theory: SNTheory) -> tuple[str, ...]:
     return needed
 
 
-def component_names(theory: SNTheory) -> tuple[str, ...]:
-    """Return the names of the mixture components: the populations, then "outlier"."""
+def component_names(theory: SNTheory, data: SNData) -> tuple[str, ...]:
+    """Return the names of the mixture components: the populations, then "outlier" and
+    "contaminant" if the model has them."""
     names = tuple(theory.resolved())
-    return names if theory.outliers is False else (*names, OUTLIER)
+    if theory.outliers is not False:
+        names = (*names, OUTLIER)
+    if _contamination(theory, data.z, data.type_probability) is not None:
+        names = (*names, CONTAMINANT)
+    return names
 
 
 @dataclass(frozen=True)
@@ -133,8 +144,224 @@ def ordered_means(theory: SNTheory) -> tuple[str, tuple[str, ...]] | None:
     return f"{theory.order_by}_{locations[0]}_ordered", tuple(means)
 
 
+def _contaminant_slopes(theory: SNTheory) -> dict[str, _Part]:
+    """Return the standardization of the contaminants per observable that has one."""
+    assert theory.contaminants is not False
+    populations = [_parts(theory, name) for name in theory.resolved()]
+    out = {}
+    for obs in theory.standardized_observables():
+        own = theory.contaminants.slopes.get(obs)
+        if own is not None:
+            names = {p: f"{CONTAMINANT}_{obs}_{p}" for p in own.resolved_priors()}
+            out[obs] = _Part(own, names, CONTAMINANT)
+        elif obs in theory.slopes:
+            shared = theory.slopes[obs]
+            names = {p: f"{obs}_{p}" for p in shared.resolved_priors()}
+            out[obs] = _Part(shared, names, None)
+        elif any(parts[obs][1] is not None for parts in populations):
+            raise ValueError(
+                f"The contaminants need a slope for {obs!r}: every population has its "
+                "own and the theory has no shared one. Add a shared slope to the "
+                f"theory, or give {type(theory.contaminants).__name__} its own: "
+                f"slopes={{{obs!r}: Linear()}}, as an argument if it takes one, "
+                "otherwise as a class attribute"
+            )
+    return out
+
+
+def _per_sn(value: Any, n_sn: int) -> TensorVariable:
+    """Return a contaminant quantity as a tensor, checking that it is a scalar or has
+    one value per SN."""
+    out = pt.as_tensor(value, dtype="float64")
+    if out.ndim == 0:
+        return out
+    _, shape = infer_static_shape(tuple(out.shape))
+    if shape == (1,):
+        return out[0]
+    if shape != (n_sn,):
+        raise ValueError(
+            "Contaminant terms and scale must be scalars or have one value per SN "
+            f"({n_sn}), got shape {shape}; None is a length that is not known when "
+            "the model is built"
+        )
+    return pt.specify_shape(out, shape)
+
+
+def _check_weights(weights: Sequence[Any]) -> None:
+    """Raise if weights that are plain numbers are not positive or do not sum to 1."""
+    if any(isinstance(w, pt.Variable) for w in weights):
+        return
+    if any(np.any(np.asarray(w) <= 0) for w in weights) or not np.allclose(
+        sum(weights), 1.0, rtol=0.0, atol=1e-8
+    ):
+        raise ValueError(
+            f"The weights of the contaminant terms must be positive and sum to 1, "
+            f"got {list(weights)}"
+        )
+
+
+class _Contamination:
+    """The contaminant component applied to the SNe that have a type probability.
+
+    Its methods take the component's own parameters by their short names.
+    """
+
+    def __init__(
+        self, theory: SNTheory, z: np.ndarray, type_probability: np.ndarray
+    ) -> None:
+        assert theory.contaminants is not False
+        self.component = theory.contaminants
+        self.observables = theory.standardized_observables()
+        self.index = np.flatnonzero(np.isfinite(type_probability))
+        self.z = np.asarray(z[self.index], dtype=float)
+        self.type_probability = type_probability[self.index]
+        self.priors = theory.contaminant_priors()
+        self.dims = dict(self.component.dims(self.z))
+        unknown = [name for name in self.dims if name not in self.priors]
+        if unknown:
+            raise ValueError(
+                f"{type(self.component).__name__}.dims lists {unknown}, which are not "
+                f"parameters; its parameters are {list(self.priors)}"
+            )
+        self.slopes: dict[str, _Part] = {}
+        inputs = self._inputs()
+        self.weight(inputs)  # raises if S is missing or has a wrong shape
+        if any(term.standardized for term in self.terms(inputs)):
+            self.slopes = _contaminant_slopes(theory)
+        self._compiled: tuple[Callable[..., list[np.ndarray]], list[bool]] | None
+        self._compiled = None  # built by the first draw, and not pickled
+
+    def __getstate__(self) -> dict[str, Any]:
+        return self.__dict__ | {"_compiled": None}
+
+    def _inputs(self) -> dict[str, TensorVariable]:
+        return {
+            name: pt.tensor(name, dtype="float64", shape=self._shape(name))
+            for name in self.priors
+        }
+
+    def _shape(self, name: str) -> tuple[int, ...]:
+        """Return the shape of a parameter, () for a scalar."""
+        return (len(self.dims[name][1]),) if name in self.dims else ()
+
+    def own(self, params: Mapping[str, TensorVariable]) -> dict[str, TensorVariable]:
+        """Pick the component's parameters from the model's, as scalars or vectors."""
+        out = {}
+        for name in self.priors:
+            value = params[f"{CONTAMINANT}_{name}"]
+            # A CustomDist gives its parameters a leading dimension of length 1.
+            while value.ndim > (name in self.dims):
+                value = value[0]
+            # The length lets _per_sn find the shape of what is computed from it.
+            out[name] = pt.specify_shape(value, self._shape(name))
+        return out
+
+    def terms(self, own: Mapping[str, TensorVariable]) -> list[ContaminantTerm]:
+        """Return the component's terms as tensors, checked."""
+        terms = list(self.component.terms(self.z, self.observables, **own))
+        _check_weights([term.weight for term in terms])
+        for term in terms:
+            if set(term.observables) != set(self.observables):
+                raise ValueError(
+                    f"A term of {type(self.component).__name__} describes "
+                    f"{list(term.observables)}, but the theory's observables are "
+                    f"{list(self.observables)}"
+                )
+
+        def tensors(form: GaussianForm) -> GaussianForm:
+            n_sn = len(self.z)
+            return GaussianForm(_per_sn(form.mean, n_sn), _per_sn(form.sigma, n_sn))
+
+        return [
+            ContaminantTerm(
+                _per_sn(term.weight, len(self.z)),
+                tensors(term.magnitude),
+                {obs: tensors(term.observables[obs]) for obs in self.observables},
+                term.standardized,
+            )
+            for term in terms
+        ]
+
+    def weight(self, own: Mapping[str, TensorVariable]) -> TensorVariable:
+        """Return each SN's probability of being a contaminant if not an outlier."""
+        scale = _per_sn(self.component.scale(self.z, **own), len(self.z))
+        limit = self.component.probability_limit
+        return contaminant_weight(self.type_probability, scale, limit)
+
+    def latents(self, term: ContaminantTerm, params: Mapping[str, Any]) -> list[Latent]:
+        """Return a term's latents, one per standardized observable of the theory."""
+        return [
+            Latent(
+                form.mean,
+                form.sigma,
+                *_shift(self.slopes.get(obs) if term.standardized else None, params),
+            )
+            for obs, form in term.observables.items()
+        ]
+
+    def _compile(self) -> tuple[Callable[..., list[np.ndarray]], list[bool]]:
+        """Compile the weights and every term's numbers, and say which terms are
+        standardized."""
+        inputs = self._inputs()
+        terms = self.terms(inputs)
+        outputs: list[Any] = [self.weight(inputs)]
+        for term in terms:
+            outputs.append(term.weight)
+            for form in (term.magnitude, *term.observables.values()):
+                outputs += [form.mean, form.sigma]
+        function = pytensor.function(
+            list(inputs.values()),
+            outputs,
+            on_unused_input="ignore",
+            # Evaluated once per draw, so compiling to C or numba does not pay.
+            mode=Mode(linker="py", optimizer="fast_compile"),
+        )
+        return function, [term.standardized for term in terms]
+
+    def draw(
+        self, rng: np.random.Generator, params: Mapping[str, Any]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Draw each SN's type and its magnitude relative to mu(z) + M_B if it is a
+        contaminant, from one value of every parameter."""
+        if self._compiled is None:
+            self._compiled = self._compile()
+        evaluate, standardized = self._compiled
+        n_sn = len(self.z)
+        values = iter(
+            np.broadcast_to(value, n_sn)
+            for value in evaluate(*(params[f"{CONTAMINANT}_{p}"] for p in self.priors))
+        )
+        is_contaminant = rng.random(n_sn) < next(values)
+        magnitudes, weights = [], []
+        for term_is_standardized in standardized:
+            weights.append(next(values))
+            magnitude = rng.normal(next(values), next(values))
+            for obs in self.observables:
+                true_value = rng.normal(next(values), next(values))
+                if term_is_standardized and obs in self.slopes:
+                    slope = self.slopes[obs]
+                    assert isinstance(slope.component, Standardization)
+                    magnitude = magnitude + slope.component.magnitude_shift(
+                        true_value, **{p: params[n] for p, n in slope.names.items()}
+                    )
+            magnitudes.append(magnitude)
+        edges = np.cumsum(weights, axis=0)[:-1]
+        chosen = np.sum(rng.random(n_sn) > edges, axis=0)
+        return is_contaminant, np.stack(magnitudes)[chosen, np.arange(n_sn)]
+
+
+def _contamination(
+    theory: SNTheory, z: np.ndarray, type_probability: np.ndarray | None
+) -> _Contamination | None:
+    """Return the contaminants, or None if the theory or the data has none."""
+    if theory.contaminants is False or not is_photometric(type_probability):
+        return None
+    assert type_probability is not None
+    return _Contamination(theory, z, type_probability)
+
+
 def _parameters(
-    theory: SNTheory, cosmology: Cosmology
+    theory: SNTheory, cosmology: Cosmology, data: SNData
 ) -> tuple[dict[str, Prior], dict[str, str]]:
     """Return every parameter's prior and group label, rejecting repeated names."""
     out: dict[str, Prior] = {}
@@ -205,6 +432,21 @@ def _parameters(
         for obs, prior in theory.outlier_widths().items():
             priors[_outlier_width(obs)] = prior
         add(priors, "the outliers", "Outliers")
+    contamination = _contamination(theory, data.z, data.type_probability)
+    if contamination is not None:
+        priors = {f"{CONTAMINANT}_{p}": v for p, v in contamination.priors.items()}
+        add(priors, "the contaminants", "Contaminants")
+        for obs, part in contamination.slopes.items():
+            priors = part.component.resolved_priors()
+            named = {part.names[p]: v for p, v in priors.items()}
+            name = type(part.component).__name__
+            if part.population is not None:
+                owner = f"standardization {name} on {obs!r} of the contaminants"
+                add(named, owner, "Contaminants")
+            elif (obs, "standardization") not in shared_done:
+                # Every population has its own, so only the contaminants use this one.
+                owner = f"standardization {name} on {obs!r}"
+                add(named, owner, f"{obs} standardization: {name}")
     return out, groups
 
 
@@ -213,23 +455,48 @@ def _outlier_width(obs: str) -> str:
     return f"{OUTLIER}_{obs}_sigma"
 
 
-def parameter_priors(theory: SNTheory, cosmology: Cosmology) -> dict[str, Prior]:
+def parameter_priors(
+    theory: SNTheory, cosmology: Cosmology, data: SNData
+) -> dict[str, Prior]:
     """Return every model parameter name with its prior, in creation order.
 
     Raises ``ValueError`` when two components would create the same parameter name.
     """
-    return _parameters(theory, cosmology)[0]
+    return _parameters(theory, cosmology, data)[0]
 
 
-def parameter_groups(theory: SNTheory, cosmology: Cosmology) -> dict[str, str]:
+def parameter_groups(
+    theory: SNTheory, cosmology: Cosmology, data: SNData
+) -> dict[str, str]:
     """Return every model parameter name with its role label, in creation order."""
-    return _parameters(theory, cosmology)[1]
+    return _parameters(theory, cosmology, data)[1]
+
+
+def contaminant_dims(
+    theory: SNTheory, data: SNData
+) -> dict[str, tuple[str, tuple[Any, ...]]]:
+    """Return the dimension name and coordinate of each contaminant vector parameter,
+    by model name."""
+    contamination = _contamination(theory, data.z, data.type_probability)
+    if contamination is None:
+        return {}
+    return {
+        f"{CONTAMINANT}_{name}": (f"{CONTAMINANT}_{dim}", tuple(values))
+        for name, (dim, values) in contamination.dims.items()
+    }
 
 
 def _unit(d: int, k: int) -> np.ndarray:
     e = np.zeros(d)
     e[k] = 1.0
     return e
+
+
+def _trailing(value: Any, n: int) -> Any:
+    """Add ``n`` trailing axes to one value per SN; a scalar stays as it is."""
+    if getattr(value, "ndim", 0) == 0:
+        return value
+    return value[(slice(None), *(None,) * n)]
 
 
 def _whiten(linv: TensorVariable, r: TensorVariable) -> TensorVariable:
@@ -246,16 +513,17 @@ def _linear_marginal(
     """Return the mean (n_sn, D), Cholesky factor and its inverse after marginalizing.
 
     ``terms`` holds (latent index, mean, sigma, slope) of each linearly entering latent.
+    ``sigma_int`` and every mean and sigma have one value for all SNe or one per SN.
     """
     d = cov.shape[-1]
     e0 = _unit(d, 0)
     alpha: Any = offset[:, None] * e0
-    s_pop = sigma_int**2 * pt.as_tensor(np.outer(e0, e0))
+    s_pop = _trailing(sigma_int, 2) ** 2 * pt.as_tensor(np.outer(e0, e0))
     for k, mean, sigma, slope in terms:
         a_k = pt.as_tensor(e0) * slope + _unit(d, k + 1)
-        s_pop = s_pop + sigma**2 * pt.outer(a_k, a_k)
-        alpha = alpha + mean * a_k
-    chol = cholesky(pt.as_tensor(cov) + s_pop[None, :, :])
+        s_pop = s_pop + _trailing(sigma, 2) ** 2 * pt.outer(a_k, a_k)
+        alpha = alpha + _trailing(mean, 1) * a_k
+    chol = cholesky(pt.as_tensor(cov) + s_pop)
     eye = pt.as_tensor(np.broadcast_to(np.eye(d), cov.shape))
     return alpha, chol, solve_triangular(chol, eye, lower=True)
 
@@ -301,7 +569,8 @@ def _closed_form_logp(
     j = broken[0] + 1
     lat = latents[broken[0]]
     assert isinstance(lat.shift, BrokenLinearShift)
-    mu_j, var_j = lat.mean, lat.sigma**2
+    mu_j, var_j = _trailing(lat.mean, 1), _trailing(lat.sigma, 1) ** 2
+    mu_beta = _trailing(lat.mean, 2)
     b = lat.shift.break_point
     pieces = (
         (lat.shift.slope_low, pt.zeros(()), -1.0),
@@ -311,7 +580,7 @@ def _closed_form_logp(
     for slope, m_offset, side in pieces:
         beta = pt.as_tensor(e0) * slope + _unit(d, j)
         v = pt.sum(linv * beta, axis=-1)[:, None, :]
-        w = _whiten(linv, resid - pt.as_tensor(e0) * m_offset - beta * mu_j)
+        w = _whiten(linv, resid - pt.as_tensor(e0) * m_offset - beta * mu_beta)
         q = pt.sum(v**2, axis=-1)  # beta' Sigma_r^-1 beta
         t = pt.sum(v * w, axis=-1)  # beta' Sigma_r^-1 (o - mean_p)
         denom = 1.0 + var_j * q
@@ -415,7 +684,8 @@ def marginal_logp(
 ) -> TensorVariable:
     """Return the per-SN log-likelihood of ``o`` marginalized over Gaussian latents.
 
-    ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B. Linear
+    ``o`` is (n_sn, K+1) with the magnitude first; ``offset`` is mu(z) + M_B, and
+    ``sigma_int`` is the magnitude scatter, for all SNe or per SN. Linear
     and the first broken-linear latent are exact; the rest use Gauss-Hermite quadrature.
     A latent with kinks (such as a second broken-linear one) is split at them; each
     piece gets Gauss-Legendre nodes on +-10 sds of its own linearized conditional. With
@@ -549,8 +819,8 @@ def marginal_logp(
             (chol[:, q, r, None] * xs[r] for r in range(q + 1)), pt.zeros((1, 1))
         )
         log_weight = log_weight + (
-            -0.5 * ((u - lat.mean) / lat.sigma) ** 2
-            - pt.log(lat.sigma)
+            -0.5 * ((u - _trailing(lat.mean, 1)) / _trailing(lat.sigma, 1)) ** 2
+            - pt.log(_trailing(lat.sigma, 1))
             - 0.5 * _LOG_2PI
         )
         assert lat.magnitude_shift is not None
@@ -588,6 +858,8 @@ def _warn_if_slow(theory: SNTheory, latents: Mapping[str, Sequence[Latent]]) -> 
                 kinked.append(obs)
         if closed and kinked:
             where = f" in population {population!r}" if theory.populations else ""
+            if population == CONTAMINANT:
+                where = " in the contaminants"
             slow.append(_SLOW_CASE.format(", ".join(kinked), closed[0], where))
     if slow:
         warnings.warn(
@@ -595,6 +867,23 @@ def _warn_if_slow(theory: SNTheory, latents: Mapping[str, Sequence[Latent]]) -> 
             PerformanceWarning,
             stacklevel=3,
         )
+
+
+def _shift(
+    part: _Part | None, params: Mapping[str, Any]
+) -> tuple[
+    LinearShift | BrokenLinearShift | None,
+    Callable[[Any], Any] | None,
+    tuple[Any, ...],
+]:
+    """Return a latent's closed-form shift, magnitude shift and kinks."""
+    if part is None:
+        return LinearShift(0.0), None, ()
+    std = part.component
+    assert isinstance(std, Standardization)
+    own = {p: params[n] for p, n in part.names.items()}
+    kinks = tuple(std.kinks(**own))
+    return std.marginal_form(**own), partial(std.magnitude_shift, **own), kinks
 
 
 def _terms(
@@ -622,16 +911,7 @@ def _terms(
                 f"Population for {obs!r} returned {type(form).__name__}; "
                 "only GaussianForm and GaussianMixtureForm are supported"
             )
-        shift: LinearShift | BrokenLinearShift | None = LinearShift(0.0)
-        magnitude: Callable[[Any], Any] | None = None
-        kinks: tuple[Any, ...] = ()
-        if standardization is not None:
-            std = standardization.component
-            assert isinstance(std, Standardization)
-            own = {p: params[n] for p, n in standardization.names.items()}
-            shift = std.marginal_form(**own)
-            magnitude = partial(std.magnitude_shift, **own)
-            kinks = tuple(std.kinks(**own))
+        shift = _shift(standardization, params)
         per_observable.append(
             [
                 (
@@ -639,9 +919,7 @@ def _terms(
                     Latent(
                         pt.as_tensor(mean, dtype="float64"),
                         pt.as_tensor(sigma, dtype="float64"),
-                        shift,
-                        magnitude,
-                        kinks,
+                        *shift,
                     ),
                 )
                 for log_weight, mean, sigma in gaussians
@@ -659,12 +937,14 @@ def _terms(
 def component_logps(
     o: TensorVariable,
     cov: np.ndarray,
+    z: np.ndarray,
+    type_probability: np.ndarray | None,
     offset: TensorVariable,
     params: Mapping[str, TensorVariable],
     theory: SNTheory,
     n_quadrature: int = DEFAULT_NODES,
 ) -> TensorVariable:
-    """Return the (n_sn, n_components) log-likelihood terms, fractions included.
+    """Return the (n_sn, n_components) log-likelihood terms, weights included.
 
     Their log-sum-exp over components is each SN's log-likelihood. ``params`` maps model
     parameter names to values, and ``offset`` is mu(z) + M_B.
@@ -687,17 +967,46 @@ def component_logps(
     out = pt.stack(columns, axis=1)
     if len(columns) > 1:
         out = out + pt.log(params["fraction"])
-    if theory.outliers is False:
+    others = []
+    if theory.outliers is not False:
+        # Unstandardized and centered on zero, with a width of its own for sigma_int.
+        latents = [
+            Latent(pt.zeros(()), params[_outlier_width(obs)], LinearShift(0.0))
+            for obs in theory.standardized_observables()
+        ]
+        outlier = marginal_logp(o, cov, offset, params[f"{OUTLIER}_sigma"], latents)
+        fraction = params[f"{OUTLIER}_fraction"]
+        others.append(outlier + pt.log(fraction))
+        out = out + pt.log1p(-fraction)
+    contamination = _contamination(theory, z, type_probability)
+    if contamination is not None:
+        # Only SNe with a type probability enter, so that nothing the component gives
+        # for another one reaches the likelihood or its gradient.
+        index = contamination.index
+        own = contamination.own(params)
+        values = []
+        for term in contamination.terms(own):
+            scatter: Any = term.magnitude.sigma
+            value = marginal_logp(
+                o[index],
+                cov[index],
+                offset[index] + term.magnitude.mean,
+                scatter,
+                contamination.latents(term, params),
+                n_quadrature,
+            )
+            values.append(value + pt.log(term.weight))
+        contaminant = pt.logsumexp(pt.stack(values, axis=1), axis=1)
+        weight = contamination.weight(own)
+        contaminant = contaminant + pt.log(weight)
+        if theory.outliers is not False:
+            contaminant = contaminant + pt.log1p(-fraction)
+        n_sn = len(z)
+        others.append(pt.full((n_sn,), -np.inf)[index].set(contaminant))
+        out = out + pt.zeros((n_sn,))[index].set(pt.log1p(-weight))[:, None]
+    if not others:
         return out
-    # Unstandardized and centered on zero, with a width of its own for sigma_int.
-    latents = [
-        Latent(pt.zeros(()), params[_outlier_width(obs)], LinearShift(0.0))
-        for obs in theory.standardized_observables()
-    ]
-    outlier = marginal_logp(o, cov, offset, params[f"{OUTLIER}_sigma"], latents)
-    fraction = params[f"{OUTLIER}_fraction"]
-    outlier = outlier + pt.log(fraction)
-    return pt.concatenate([out + pt.log1p(-fraction), outlier[:, None]], axis=1)
+    return pt.concatenate([out, pt.stack(others, axis=1)], axis=1)
 
 
 def _draw_shift(
@@ -733,6 +1042,54 @@ def _draw_shift(
     return out
 
 
+def _add_contaminants(
+    magnitude: np.ndarray,
+    contamination: _Contamination,
+    offset: np.ndarray,
+    params: Mapping[str, np.ndarray],
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Replace drawn SN Ia magnitudes by those of the SNe drawn as contaminants."""
+    shape = magnitude.shape
+    offset = np.broadcast_to(offset, shape)
+    vectors = {f"{CONTAMINANT}_{name}" for name in contamination.dims}
+    names = [f"{CONTAMINANT}_{name}" for name in contamination.priors]
+    names += [n for part in contamination.slopes.values() for n in part.names.values()]
+    batched = {}
+    for name in names:
+        value = np.asarray(params[name])
+        core = value.shape[-1:] if name in vectors else ()
+        batched[name] = np.broadcast_to(value, (*shape, *core))
+    out = magnitude.copy()
+    index = contamination.index
+    for draw in np.ndindex(shape[:-1]):  # one value of every parameter at a time
+        one = {name: value[(*draw, 0)] for name, value in batched.items()}
+        is_contaminant, shift = contamination.draw(rng, one)
+        chosen = index[is_contaminant]
+        out[(*draw, chosen)] = offset[(*draw, chosen)] + shift[is_contaminant]
+    return out
+
+
+def _warn_about_types(data: SNData, theory: SNTheory) -> None:
+    """Warn if only one of the data and the theory allows for contaminants."""
+    if data.is_photometric and theory.contaminants is False:
+        message = (
+            "The data has type probabilities below 1, but the theory does not use "
+            "them: every object counts as a SN Ia or an outlier. Add "
+            "a contaminant component to the theory (contaminants=) to model "
+            "misclassified transients"
+        )
+    elif theory.contaminants is not False and data.type_probability is None:
+        message = (
+            "The theory has contaminants, but the data has no type probabilities, so "
+            "the model leaves them out. Name their column with "
+            "SNData(type_probability=...)"
+        )
+    else:
+        return
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
 def build_model(
     data: SNData,
     theory: SNTheory,
@@ -744,8 +1101,8 @@ def build_model(
 
     The observed value of ``"obs"`` is the magnitude column, but each pointwise term is
     the full per-SN marginal over all observables (stored as data ``"observations"``)
-    and mixture components (populations and outliers). ``name`` labels the analysis; it
-    is not used as a PyMC name prefix.
+    and mixture components (populations, outliers and contaminants). ``name`` labels the
+    analysis; it is not used as a PyMC name prefix.
     ``n_quadrature`` is the node count per numerically integrated latent (per piece
     between kinks for a latent with kinks).
 
@@ -755,21 +1112,34 @@ def build_model(
     """
     observables = check_observables(data, theory)
     theory.check_identified()
+    _warn_about_types(data, theory)
     idx = [data.observables.index(o) for o in observables]
     values = np.asarray(data.values[:, idx], dtype=float)
     cov = np.asarray(data.covariance[:, idx][:, :, idx], dtype=float)
     populations = tuple(theory.resolved())
     several = len(populations) > 1
-    mixture = len(component_names(theory)) > 1
+    mixture = len(component_names(theory, data)) > 1
+    contamination = _contamination(theory, data.z, data.type_probability)
+    vectors = contaminant_dims(theory, data)
 
     coords = {"sn": np.arange(data.n_sn), "observable": list(observables)}
     if several:
         coords["population"] = list(populations)
     with pm.Model(coords=coords) as model:
         observations = pm.Data("observations", values, dims=("sn", "observable"))
-        params = _create_parameters(theory, cosmology)
+        for dim, coordinate in vectors.values():
+            model.add_coord(dim, coordinate)
+        params = _create_parameters(theory, cosmology, data)
         # Kinks and closed forms are the same in every Gaussian term, so one will do.
-        _warn_if_slow(theory, {p: _terms(theory, p, params)[0][1] for p in populations})
+        latents = {p: _terms(theory, p, params)[0][1] for p in populations}
+        if contamination is not None and contamination.slopes:
+            standardized = next(
+                term
+                for term in contamination.terms(contamination.own(params))
+                if term.standardized
+            )
+            latents[CONTAMINANT] = contamination.latents(standardized, params)
+        _warn_if_slow(theory, latents)
 
         cosmo = {p: params[p] for p in cosmology.resolved_priors()}
         offset = cosmology.distmod(data.z, **cosmo) + params["M_B"]
@@ -787,7 +1157,16 @@ def build_model(
             impossible = pt.eq(off, np.inf)
             off = pt.switch(impossible, 0.0, off)
             by_name = dict(zip(names, named, strict=True))
-            terms = component_logps(o, cov, off, by_name, theory, n_quadrature)
+            terms = component_logps(
+                o,
+                cov,
+                data.z,
+                data.type_probability,
+                off,
+                by_name,
+                theory,
+                n_quadrature,
+            )
             per_sn = pt.logsumexp(terms, axis=1) if mixture else terms[:, 0]
             return pt.switch(impossible, -np.inf, per_sn)
 
@@ -810,6 +1189,10 @@ def build_model(
                 ).squeeze(-1)
             else:
                 magnitude = magnitude + shifts[0]
+            if contamination is not None:
+                magnitude = _add_contaminants(
+                    magnitude, contamination, off, by_name, rng
+                )
             if theory.outliers is not False:
                 scatter = rng.normal(0.0, by_name[f"{OUTLIER}_sigma"], shape)
                 is_outlier = rng.random(shape) < by_name[f"{OUTLIER}_fraction"]
@@ -818,7 +1201,10 @@ def build_model(
 
         # The observed value is the magnitude column, so "obs" has dims ("sn",) and one
         # pointwise term per SN; the other observables are its last parameter.
-        shapes = ["(p)" if several and n == "fraction" else "()" for n in names]
+        core = {n: f"({dim})" for n, (dim, _) in vectors.items()}
+        if several:
+            core["fraction"] = "(p)"
+        shapes = [core.get(n, "()") for n in names]
         pm.CustomDist(
             "obs",
             pt.as_tensor(offset, dtype="float64"),
@@ -834,13 +1220,14 @@ def build_model(
 
 
 def _create_parameters(
-    theory: SNTheory, cosmology: Cosmology
+    theory: SNTheory, cosmology: Cosmology, data: SNData
 ) -> dict[str, TensorVariable]:
     """Create every parameter in the active model and return them by name.
 
     Ordered population means are entries of one increasing vector.
     """
-    priors = parameter_priors(theory, cosmology)
+    priors = parameter_priors(theory, cosmology, data)
+    vectors = contaminant_dims(theory, data)
     order = ordered_means(theory)
     entries: dict[str, TensorVariable] = {}
     params: dict[str, TensorVariable] = {}
@@ -854,6 +1241,8 @@ def _create_parameters(
                 normals = [p for m in means if isinstance(p := priors[m], Normal)]
                 vector = ordered_normal(vector_name, normals, dims="population")
                 entries = {mean: vector[k] for k, mean in enumerate(means)}
+        elif name in vectors:
+            params[name] = prior.to_pymc(name, dims=vectors[name][0])
         else:
             params[name] = prior.to_pymc(name)
     return params

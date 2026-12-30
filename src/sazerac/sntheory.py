@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from sazerac import components, priors
 from sazerac.components import Component
-from sazerac.contaminants import Outliers
+from sazerac.contaminants import Contaminants, Outliers
 from sazerac.populations import Population
 from sazerac.priors import Dirichlet, Prior
 from sazerac.standardizations import Standardization
@@ -36,6 +36,7 @@ _THEORY_KEYS = (
     "order_by",
     "identified_by_priors",
     "outliers",
+    "contaminants",
 )
 _POPULATION_KEYS = ("name", "distributions", "slopes", "magnitude_offset")
 
@@ -100,7 +101,8 @@ class SNTheory:
     order of their mean of that observable, or ``identified_by_priors=True``, which
     says that your own priors already keep them apart. See `Keeping populations apart
     <https://sazerac.readthedocs.io/en/latest/usage.html#keeping-populations-apart>`_.
-    Every theory has an ``Outliers`` component; ``outliers=False`` removes it.
+    Every theory has an ``Outliers`` component unless ``outliers=False``;
+    ``contaminants`` are used only for data with type probabilities below 1.
     """
 
     def __init__(
@@ -115,6 +117,7 @@ class SNTheory:
         order_by: str | None = None,
         identified_by_priors: bool = False,
         outliers: Outliers | Literal[False] = DEFAULT_OUTLIERS,
+        contaminants: Contaminants | Literal[False] = False,
     ) -> None:
         for label, prior in (
             ("absolute_magnitude", absolute_magnitude),
@@ -136,6 +139,11 @@ class SNTheory:
             raise TypeError(
                 f"outliers must be an Outliers component or False, got {outliers!r}"
             )
+        if contaminants is not False and not isinstance(contaminants, Contaminants):
+            raise TypeError(
+                "contaminants must be a Contaminants component, such as "
+                f"PolynomialContaminants(), or False, got {contaminants!r}"
+            )
         self._magnitude = magnitude
         self._distributions: Mapping[str, Population] = MappingProxyType(
             dict(distributions or {})
@@ -150,8 +158,11 @@ class SNTheory:
         self._order_by = order_by
         self._identified_by_priors = identified_by_priors
         self._outliers = outliers
+        self._contaminants = contaminants
         self._observables, self._resolved = self._resolve()
-        self.outlier_widths()  # raises if one is missing or unused
+        # These raise if a width or distribution is missing or unused.
+        self.outlier_widths()
+        self.contaminant_priors()
         self._check_mixture()
 
     @property
@@ -204,6 +215,11 @@ class SNTheory:
         """The outlier component, or False without one."""
         return self._outliers
 
+    @property
+    def contaminants(self) -> Contaminants | Literal[False]:
+        """The contaminant component, or False without one."""
+        return self._contaminants
+
     def replace(
         self,
         *,
@@ -217,12 +233,13 @@ class SNTheory:
         order_by: str | None = None,
         identified_by_priors: bool | None = None,
         outliers: Outliers | Literal[False] | None = None,
+        contaminants: Contaminants | Literal[False] | None = None,
     ) -> SNTheory:
         """Return a new theory with the given parts changed; None means unchanged.
 
         ``distributions`` and ``slopes`` merge by observable; ``populations`` is
-        replaced as a whole; ``outliers=False`` removes that component. Removing
-        ``order_by`` needs a new ``SNTheory``.
+        replaced as a whole; ``outliers=False`` and ``contaminants=False`` remove
+        those components. Removing ``order_by`` needs a new ``SNTheory``.
         """
         return type(self)(
             magnitude=self._magnitude if magnitude is None else magnitude,
@@ -243,6 +260,7 @@ class SNTheory:
                 else identified_by_priors
             ),
             outliers=self._outliers if outliers is None else outliers,
+            contaminants=self._contaminants if contaminants is None else contaminants,
         )
 
     def _resolve(
@@ -381,6 +399,18 @@ class SNTheory:
             return {}
         return self._outliers.widths_for(self._magnitude, self._observables)
 
+    def contaminant_priors(self) -> dict[str, Prior]:
+        """Return the priors of the contaminants' own parameters, except slopes."""
+        if self._contaminants is False:
+            return {}
+        unused = [o for o in self._contaminants.slopes if o not in self._observables]
+        if unused:
+            raise ValueError(
+                f"The contaminants have a slope for {unused}, which the theory does "
+                f"not use; its observables are {list(self._observables)}"
+            )
+        return self._contaminants.priors_for(self._magnitude, self._observables)
+
     def resolved(self) -> dict[str, dict[str, tuple[Component, bool]]]:
         """Return population name to property key to (component, is_own)."""
         return {name: dict(props) for name, props in self._resolved.items()}
@@ -395,6 +425,7 @@ class SNTheory:
             f"dispersion prior: {self._dispersion}",
             *self._mixture_lines(),
             f"outliers: {'none' if self._outliers is False else 'included'}",
+            f"contaminants: {self._contaminant_line()}",
             "",
         ]
         width = max([len("property"), *(len(k) for k in first)])
@@ -410,6 +441,13 @@ class SNTheory:
             ]
             lines.append(key.ljust(width) + "  " + "  ".join(cells))
         return "\n".join([*lines, "", "components:", *self._component_lines()])
+
+    def _contaminant_line(self) -> str:
+        """Return the contaminant component's name and probability limit."""
+        if self._contaminants is False:
+            return "none"
+        limit = self._contaminants.probability_limit
+        return f"{type(self._contaminants).__name__}, probability limit {limit}"
 
     def _mixture_lines(self) -> list[str]:
         """Return the summary lines of the options that relate populations."""
@@ -432,19 +470,25 @@ class SNTheory:
     def _component_lines(self) -> list[str]:
         """Return one line per component in use, with its fixed settings."""
         rows: dict[str, str] = {}
+
+        def add(label: str, component: Component) -> None:
+            settings = component.settings()
+            text = type(component).__name__
+            if settings:
+                values = ", ".join(f"{k}={v}" for k, v in settings.items())
+                text += f"  {values} (fixed)"
+            rows[label] = text
+
         for obs in self._observables:
             for key, role in ((obs, "population"), (f"{obs}_slope", "standardization")):
                 for name, props in self._resolved.items():
                     if key not in props:
                         continue
                     component, own = props[key]
-                    label = f"{obs} {role} [{name}]" if own else f"{obs} {role}"
-                    settings = component.settings()
-                    text = type(component).__name__
-                    if settings:
-                        values = ", ".join(f"{k}={v}" for k, v in settings.items())
-                        text += f"  {values} (fixed)"
-                    rows[label] = text
+                    add(f"{obs} {role} [{name}]" if own else f"{obs} {role}", component)
+        if self._contaminants is not False:
+            for obs, slope in self._contaminants.slopes.items():
+                add(f"{obs} standardization [contaminant]", slope)
         width = max((len(label) for label in rows), default=0)
         return [f"  {label.ljust(width)}  {text}" for label, text in rows.items()]
 
@@ -455,6 +499,9 @@ class SNTheory:
             # Write the defaults in use too, so the spec states every prior.
             widths = {k: v.to_spec() for k, v in self.outlier_widths().items()}
             outliers = {**self._outliers.to_spec(), "widths": widths}
+        contaminants: dict[str, Any] | Literal[False] = False
+        if self._contaminants is not False:
+            contaminants = self._contaminants.spec_for(self._observables)
         return {
             "magnitude": self._magnitude,
             "distributions": {k: v.to_spec() for k, v in self._distributions.items()},
@@ -480,6 +527,7 @@ class SNTheory:
             "order_by": self._order_by,
             "identified_by_priors": self._identified_by_priors,
             "outliers": outliers,
+            "contaminants": contaminants,
         }
 
     @classmethod
@@ -518,7 +566,8 @@ class SNTheory:
             fractions=fractions,
             order_by=spec["order_by"],
             identified_by_priors=spec["identified_by_priors"],
-            outliers=_outliers(spec["outliers"]),
+            outliers=_optional("outliers", spec["outliers"]),
+            contaminants=_optional("contaminants", spec["contaminants"]),
         )
 
     def __repr__(self) -> str:
@@ -538,16 +587,15 @@ def _check_keys(where: str, spec: Mapping[str, Any], allowed: tuple[str, ...]) -
         raise ValueError(f"Missing key(s) {missing} in {where}")
 
 
-def _outliers(spec: Any) -> Outliers | Literal[False]:
+def _optional(kind: str, spec: Any) -> Any:
+    """Rebuild a component that a theory can leave out, where the spec is false."""
     if spec is False:
         return False
     if not isinstance(spec, Mapping):
         raise ValueError(
-            f"'outliers' in theory spec must be a component spec or false, got {spec!r}"
+            f"{kind!r} in theory spec must be a component spec or false, got {spec!r}"
         )
-    comp = components.from_spec("outliers", spec)
-    assert isinstance(comp, Outliers)
-    return comp
+    return components.from_spec(kind, spec)
 
 
 def _populations(specs: Mapping[str, Any]) -> dict[str, Population]:
