@@ -18,6 +18,7 @@ import pytensor.tensor as pt
 from pymc.distributions.dist_math import normal_lcdf
 from pytensor.compile.mode import Mode
 from pytensor.tensor import TensorVariable
+from pytensor.tensor.basic import infer_static_shape
 from pytensor.tensor.linalg import cholesky, solve_triangular
 
 from sazerac.components import Component
@@ -160,8 +161,10 @@ def _contaminant_slopes(theory: SNTheory) -> dict[str, _Part]:
         elif any(parts[obs][1] is not None for parts in populations):
             raise ValueError(
                 f"The contaminants need a slope for {obs!r}: every population has its "
-                "own and the theory has no shared one. Give the contaminants theirs "
-                f"(slopes={{{obs!r}: Linear()}}), or add a shared slope to the theory"
+                "own and the theory has no shared one. Add a shared slope to the "
+                f"theory, or give {type(theory.contaminants).__name__} its own: "
+                f"slopes={{{obs!r}: Linear()}}, as an argument if it takes one, "
+                "otherwise as a class attribute"
             )
     return out
 
@@ -170,12 +173,18 @@ def _per_sn(value: Any, n_sn: int) -> TensorVariable:
     """Return a contaminant quantity as a tensor, checking that it is a scalar or has
     one value per SN."""
     out = pt.as_tensor(value, dtype="float64")
-    if out.ndim > 1 or (out.ndim == 1 and out.type.shape[0] not in (None, 1, n_sn)):
+    if out.ndim == 0:
+        return out
+    _, shape = infer_static_shape(tuple(out.shape))
+    if shape == (1,):
+        return out[0]
+    if shape != (n_sn,):
         raise ValueError(
             "Contaminant terms and scale must be scalars or have one value per SN "
-            f"({n_sn}), got shape {out.type.shape}"
+            f"({n_sn}), got shape {shape}; None is a length that is not known when "
+            "the model is built"
         )
-    return out
+    return pt.specify_shape(out, shape)
 
 
 def _check_weights(weights: Sequence[Any]) -> None:
@@ -215,7 +224,9 @@ class _Contamination:
                 f"parameters; its parameters are {list(self.priors)}"
             )
         self.slopes: dict[str, _Part] = {}
-        if any(term.standardized for term in self.terms(self._inputs())):
+        inputs = self._inputs()
+        self.weight(inputs)  # raises if S is missing or has a wrong shape
+        if any(term.standardized for term in self.terms(inputs)):
             self.slopes = _contaminant_slopes(theory)
         self._compiled: tuple[Callable[..., list[np.ndarray]], list[bool]] | None
         self._compiled = None  # built by the first draw, and not pickled
@@ -225,9 +236,13 @@ class _Contamination:
 
     def _inputs(self) -> dict[str, TensorVariable]:
         return {
-            name: pt.tensor(name, dtype="float64", shape=(None,) * (name in self.dims))
+            name: pt.tensor(name, dtype="float64", shape=self._shape(name))
             for name in self.priors
         }
+
+    def _shape(self, name: str) -> tuple[int, ...]:
+        """Return the shape of a parameter, () for a scalar."""
+        return (len(self.dims[name][1]),) if name in self.dims else ()
 
     def own(self, params: Mapping[str, TensorVariable]) -> dict[str, TensorVariable]:
         """Pick the component's parameters from the model's, as scalars or vectors."""
@@ -237,7 +252,8 @@ class _Contamination:
             # A CustomDist gives its parameters a leading dimension of length 1.
             while value.ndim > (name in self.dims):
                 value = value[0]
-            out[name] = value
+            # The length lets _per_sn find the shape of what is computed from it.
+            out[name] = pt.specify_shape(value, self._shape(name))
         return out
 
     def terms(self, own: Mapping[str, TensorVariable]) -> list[ContaminantTerm]:

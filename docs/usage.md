@@ -469,12 +469,13 @@ groups = contaminated.replace(contaminants=TwoGroups(), name="two_groups")
 
 - **`params`** gives each parameter's prior. Its name in the model starts with `contaminant_`, as in `contaminant_share`. A prior on a parameter called `scale` must exclude negative values.
 - **`dims`** lists the parameters that are vectors, each with the name and the coordinate values of its dimension. The others are scalars. Leave it out if there are none.
-- **`terms`** returns one `ContaminantTerm` per Gaussian. `z` is a NumPy array with the redshifts of the objects that have a type probability, and it is the same in every call. Each number in a term is one value for all objects or one per object.
+- **`terms`** returns one `ContaminantTerm` per Gaussian. `z` is a NumPy array with the redshifts of the objects that have a type probability, and it is the same in every call. Each number in a term is one value for all objects (a scalar or a vector of length 1) or one per object. Sazerac must be able to tell the length when it builds the model, so do not select values with a condition on a parameter.
   - `weight`: the weights must be positive and sum to 1. Sazerac checks this only when none of them depends on a parameter.
   - `magnitude`: the mean relative to μ(z) + `M_B`, and the scatter, which replaces `sigma_int`.
   - `observables`: the distribution of the true value of every observable in the theory.
   - `standardized`: whether those true values shift the magnitude, with the slopes of the SNe Ia.
-- **`scale`** returns S. Leave it out to use the parameter `scale` as a constant.
+- **`scale`** returns S, as one value or one per object. Leave it out to use the parameter `scale` as a constant; `params` must then have a prior for it.
+- **`slopes`** gives the contaminants slopes of their own, as a class attribute next to `params`: `slopes = {"c": Linear()}` creates `contaminant_c_slope`. The other observables use the shared slopes of the SNe Ia. It is required for an observable whose slope every population declares for itself.
 - **Write the math with operators and PyTensor functions** (`pt.exp`, not `np.exp`) wherever a parameter is involved. Sazerac uses the same functions for the likelihood and for predictive draws, so there is nothing else to write. They must be smooth in the parameters.
 
 ## Predictive draws

@@ -12,6 +12,7 @@ from astropy.cosmology import FlatLambdaCDM as AstropyFlatLambdaCDM
 from astropy.table import Table
 from scipy import special, stats
 from synthetic import (
+    CONTAMINANT_TRUTH,
     NO_TYPES,
     add_outliers,
     make_photometric,
@@ -1557,6 +1558,106 @@ def test_terms_of_a_user_component_are_checked(changes, match):
         Sazerac(data, theory, FlatLambdaCDM())
 
 
+class NoScale(PiecewiseContaminants, abstract=True):
+    """Declares no ``scale``, neither as a parameter nor as a method."""
+
+    params = {k: v for k, v in PiecewiseContaminants.params.items() if k != "scale"}
+    scale = Contaminants.scale
+
+
+class WrongScale(PiecewiseContaminants, abstract=True):
+    def scale(self, z, **params):
+        return params["scale"] * np.ones(3)
+
+
+@pytest.mark.parametrize(
+    ("contaminants", "match"),
+    [
+        (NoScale(), r"NoScale.*'scale'.*params.*scale\(\)"),
+        (WrongScale(), "one value per SN"),
+    ],
+)
+def test_missing_or_misshapen_scale_raises_at_build(contaminants, match):
+    theory = one_theory(Linear()).replace(contaminants=contaminants)
+    data = photometric(make_single_population(11, 1))
+    with pytest.raises(ValueError, match=match):
+        Sazerac(data, theory, FlatLambdaCDM())
+
+
+def test_length_one_works_like_a_scalar():
+    """One value of a vector parameter, taken as a slice, applies to every SN."""
+
+    class Sliced(PiecewiseContaminants, abstract=True):
+        def __init__(self, pick):
+            super().__init__()
+            self.pick = pick
+
+        def terms(self, z, observables, **params):
+            first = super().terms(z, observables, **params)[0]
+            form = GaussianForm(
+                self.pick(params["offset"]), self.pick(params["offset"]) + 0.2
+            )
+            return [first._replace(weight=np.ones(1), magnitude=form)]
+
+        def scale(self, z, **params):
+            return self.pick(params["offset"])
+
+    data = photometric(correlated(make_two_populations(20, seed=9)))
+    values = one_values("fast", **PIECEWISE)
+    results = []
+    for pick in (lambda v: v[0], lambda v: v[:1]):
+        theory = one_theory(Linear()).replace(contaminants=Sliced(pick))
+        model = Sazerac(data, theory, FlatLambdaCDM()).model
+        point = to_point(model, values)
+        gradient = model.compile_dlogp()(point)
+        results.append(np.concatenate([obs_logp(model, values), gradient]))
+        assert np.isfinite(pm.draw(model["obs"], random_seed=1)).all()
+    assert np.isfinite(results[0]).all()
+    np.testing.assert_allclose(results[1], results[0], rtol=1e-10)
+
+
+@pytest.mark.parametrize("pick", [lambda v: v[:3], lambda v: v[v > 0]])
+def test_length_that_is_wrong_or_unknown_raises_at_build(pick):
+    class Whole(PiecewiseContaminants, abstract=True):
+        def scale(self, z, **params):
+            return pick(params["offset"])
+
+    theory = one_theory(Linear()).replace(contaminants=Whole())
+    data = photometric(make_single_population(11, 1))
+    with pytest.raises(ValueError, match="one value per SN"):
+        Sazerac(data, theory, FlatLambdaCDM())
+
+
+def test_values_picked_from_a_vector_by_redshift_bin():
+    """Indexing a vector parameter gives one value per SN."""
+
+    class Binned(PiecewiseContaminants, abstract=True):
+        def terms(self, z, observables, **params):
+            first = super().terms(z, observables, **params)[0]
+            offset = params["offset"][np.digitize(z, NODES[1:-1])]
+            form = GaussianForm(offset, params["sigma"])
+            return [first._replace(weight=1.0, magnitude=form)]
+
+    data = photometric(make_single_population(11, 1))
+    theory = one_theory(Linear()).replace(contaminants=Binned())
+    model = Sazerac(data, theory, FlatLambdaCDM()).model
+    assert np.isfinite(pm.draw(model["obs"], random_seed=1)).all()
+    assert np.isfinite(model.compile_logp()(model.initial_point()))
+
+
+def test_user_component_gives_its_own_slopes():
+    class OwnSlopes(PiecewiseContaminants, abstract=True):
+        slopes = {"x1": Linear()}
+
+    data = photometric(make_two_populations(10, seed=3))
+    theory = own_slopes_theory(shared=False)
+    missing = theory.replace(contaminants=PiecewiseContaminants())
+    with pytest.raises(ValueError, match=r"PiecewiseContaminants.*class attribute"):
+        Sazerac(data, missing, FlatLambdaCDM())
+    model = Sazerac(data, theory.replace(contaminants=OwnSlopes()), FlatLambdaCDM())
+    assert "contaminant_x1_slope" in model.model.named_vars
+
+
 def test_dimension_of_an_unknown_parameter_raises():
     class Misspelled(PiecewiseContaminants, abstract=True):
         def dims(self, z):
@@ -1728,6 +1829,12 @@ def test_recovers_contaminants():
     for name, true in truth.items():
         draws = idata.posterior[name]
         assert abs(float(draws.mean()) - true) < 4 * float(draws.std()), name
+    # The simulated offset and scatter are constant, so every redshift has one truth.
+    for key in ("offset", "sigma", "x1_mu", "x1_sigma", "c_mu", "c_sigma"):
+        draws = idata.posterior[f"contaminant_{key}"]
+        mean, sd = draws.mean(("chain", "draw")), draws.std(("chain", "draw"))
+        assert mean.size == (3 if key in ("offset", "sigma") else 1)
+        assert np.all(np.abs(mean - CONTAMINANT_TRUTH[key]) < 4 * sd), key
     count = expected_contaminants(analysis, idata)
     assert count == pytest.approx(is_contaminant.sum(), rel=0.2)
 

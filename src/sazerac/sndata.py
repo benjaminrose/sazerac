@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 from astropy.table import Table
-from pandas import DataFrame
+from pandas import DataFrame, isna
 
 __all__ = ["SNData"]
 
@@ -41,7 +41,11 @@ def _check_type_probability(table: Table, name: str) -> np.ndarray | None:
         column = table[name]
         blank = np.ma.getmaskarray(column)
         if column.dtype == object:
-            blank = blank | np.array([v is None for v in column])
+            blank = blank | np.array([v is np.ma.masked or isna(v) for v in column])
+            # A blank such as None cannot be converted to a float.
+            values = np.array(column, dtype=object)
+            values[blank] = np.nan
+            table = Table({name: values})
         if blank.all():
             return None
     arr = _column(table, name)

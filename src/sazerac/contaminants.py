@@ -219,6 +219,12 @@ class Contaminants(Component, abstract=True):
     def scale(self, z: np.ndarray, **params: TensorVariable) -> TensorLike:
         """Return S, the factor on the odds of being a contaminant, per SN or for all;
         by default the parameter ``scale``."""
+        if "scale" not in params:
+            raise ValueError(
+                f"{type(self).__name__} has no parameter 'scale', the factor S on the "
+                "odds of being a contaminant. Add a prior for it to params, or write "
+                "the method scale()"
+            )
         return params["scale"]
 
     def dims(self, z: np.ndarray) -> Mapping[str, tuple[str, Sequence[Any]]]:

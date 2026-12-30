@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from astropy.table import Table
-from pandas import read_csv
+from pandas import NA, DataFrame, Series, read_csv
 
 from sazerac import SNData
 
@@ -211,6 +211,27 @@ def test_blank_type_probability_means_none():
         d = typed(values)
         np.testing.assert_array_equal(d.type_probability, [0.2, np.nan, 0.4])
         assert d.is_photometric
+
+
+@pytest.mark.parametrize("blank", [None, NA, np.nan, np.ma.masked])
+def test_blank_in_an_object_column_of_type_probabilities(blank):
+    values = np.empty(3, dtype=object)
+    values[:] = [0.2, blank, 0.4]
+    frame = read_csv(CSV)
+    frame["p_ia"] = Series(values, dtype=object)
+    for source in (frame, Table.read(CSV)):
+        if not isinstance(source, DataFrame):
+            source["p_ia"] = values
+        d = SNData.from_table(source, OBS, errors=ERR, type_probability="p_ia")
+        np.testing.assert_array_equal(d.type_probability, [0.2, np.nan, 0.4])
+
+
+@pytest.mark.parametrize("bad", ["abc", "", "0.5x"])
+def test_non_number_among_blank_type_probabilities_raises(bad):
+    values = np.empty(3, dtype=object)
+    values[:] = [0.2, None, bad]
+    with pytest.raises(ValueError, match="'p_ia' is not numeric"):
+        typed(values)
 
 
 def test_all_blank_type_probabilities_behave_as_no_column(tmp_path):
