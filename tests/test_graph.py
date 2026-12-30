@@ -291,10 +291,17 @@ def test_model_graph_passes_graph_attr():
     assert graph.graph_attr == {"rankdir": "LR"}
 
 
+def analysis_without_dot(monkeypatch) -> Sazerac:
+    """Return an analysis whose graph is already compiled, then empty PATH."""
+    s = analysis()
+    s.graph()  # PyTensor's C compiler may need PATH (g++ looks up `as` there).
+    monkeypatch.setenv("PATH", "")
+    return s
+
+
 @pytest.mark.parametrize("extension", [".dot", ".gv"])
 def test_save_source_without_dot_program(tmp_path, monkeypatch, extension):
-    monkeypatch.setenv("PATH", "")
-    s = analysis()
+    s = analysis_without_dot(monkeypatch)
     path = tmp_path / f"model{extension}"
     assert s.save_graph(str(path)) == path
     assert path.read_text() == s.graph().source
@@ -320,9 +327,9 @@ def test_save_graph_passes_graph_options(tmp_path):
 
 
 def test_missing_dot_message(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", "")
+    s = analysis_without_dot(monkeypatch)
     with pytest.raises(RuntimeError) as error:
-        analysis().save_graph(tmp_path / "model.svg")
+        s.save_graph(tmp_path / "model.svg")
     for text in [
         "brew install graphviz",
         "conda install -c conda-forge graphviz",
@@ -335,16 +342,15 @@ def test_missing_dot_message(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("path_variable", ["", None])
 def test_unsupported_extension(tmp_path, monkeypatch, path_variable):
-    if path_variable is not None:
-        monkeypatch.setenv("PATH", path_variable)
+    s = analysis() if path_variable is None else analysis_without_dot(monkeypatch)
     with pytest.raises(ValueError, match=r"\.dot.*\.png"):
-        analysis().save_graph(tmp_path / "model.jpg")
+        s.save_graph(tmp_path / "model.jpg")
     assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("name", ["model.dot", "model.svg"])
 def test_missing_directory(tmp_path, monkeypatch, name):
-    monkeypatch.setenv("PATH", "")
+    s = analysis_without_dot(monkeypatch)
     with pytest.raises(FileNotFoundError, match="nope"):
-        analysis().save_graph(tmp_path / "nope" / name)
+        s.save_graph(tmp_path / "nope" / name)
     assert list(tmp_path.iterdir()) == []
