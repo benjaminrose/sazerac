@@ -283,7 +283,6 @@ peaks = theory.replace(
 - **Cost** grows as the product of the term counts. Two terms for x1 and three for c are six likelihood evaluations per supernova, for each population that uses both.
 - **Ordering.** `order_by` needs a class attribute `location` that names the parameter to order. A mixture has none unless you set it. In `TwoPeaks`, `location = "mu"` would order the lower peaks, not the population means.
 - **Keeping populations apart.** Sazerac asks for `order_by` or `identified_by_priors` only when populations use the same distribution classes. A population that is a sum of Gaussians with free weights, means and widths can still trade a Gaussian with a `Normal` population beside it, and the fit builds without an error. Constrain the terms, as `TwoPeaks` does, or use priors that keep them apart.
-- **Where to define the class.** Put it in a module or at the top level of a script or notebook, not inside a function. Otherwise predictive draws fail with an "already registered" error.
 
 ## Predictive draws
 
