@@ -31,7 +31,7 @@ Tests use relative paths such as `tests/data/test_data.csv`, so run pytest from 
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Job `check` is a Python 3.12/3.13/3.14 matrix that installs Graphviz with apt (so the rendering tests run rather than skip) before running `make check PYTEST_ARGS='-m "not slow"'`. Job `package` runs `uv build` and `scripts/smoke_test.py` against the wheel and the sdist. Actions are pinned by commit SHA. `.github/CODEOWNERS` assigns every file to the owner. `make check` also formats and lints `scripts/` and `benchmarks/`.
+`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Job `check` is a Python 3.12/3.13/3.14 matrix that installs Graphviz with apt (so the rendering tests run rather than skip) before running `make check PYTEST_ARGS='-n 4 -m "not slow"'` (4 workers, one per CPU of the runner). Job `package` runs `uv build` and `scripts/smoke_test.py` against the wheel and the sdist. Actions are pinned by commit SHA. `.github/CODEOWNERS` assigns every file to the owner. `make check` also formats and lints `scripts/` and `benchmarks/`.
 
 ## Architecture
 
